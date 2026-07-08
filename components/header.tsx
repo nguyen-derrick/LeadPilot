@@ -16,8 +16,13 @@ export function Header({ demoMode }: { demoMode: boolean }) {
     <header className="sticky top-0 z-40 border-b border-edge bg-surface/90 backdrop-blur">
       <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between px-4 md:px-8">
         <div className="flex items-center gap-3">
-          <Link href="/" className="font-mono text-sm font-semibold tracking-tight text-ink">
-            lead<span className="text-accent">pilot</span>
+          <Link href="/" className="flex flex-col">
+            <span className="font-mono text-sm font-semibold leading-tight tracking-tight text-ink">
+              lead<span className="text-accent">pilot</span>
+            </span>
+            <span className="text-[10px] leading-tight text-ink-faint">
+              by Derrick Nguyen
+            </span>
           </Link>
           <span
             className={`rounded-full border px-2 py-0.5 text-[11px] ${
