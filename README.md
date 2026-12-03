@@ -68,7 +68,7 @@ npm install
 npm run dev            # demo mode (mocks) out of the box
 ```
 
-Live mode needs a key in `.env.local`:
+Live mode is **local only**. It needs a key in `.env.local`, which is gitignored:
 
 ```bash
 ANTHROPIC_API_KEY=sk-ant-...
@@ -77,7 +77,22 @@ ANTHROPIC_MODEL=claude-opus-5-5   # optional; this is the default
 
 Get a key from the [Claude Console](https://console.anthropic.com/), or sign in with `ant auth login` if you use the Anthropic CLI.
 
-Deploy: push to GitHub, import into Vercel, add the env vars (or none, for a pure demo deployment).
+## Deploying
+
+Push to GitHub and import into Vercel. **Set no environment variables.** With no
+`ANTHROPIC_API_KEY` present the app runs in demo mode, which is the intended
+configuration for the public deployment.
+
+That is a deliberate choice, not a limitation. The demo is publicly reachable and
+the pipeline runs on a visitor's click, so a key deployed alongside it would let
+anyone on the internet spend it — 3 model calls per lead, 72 for one press of
+"Run all". Demo mode makes the deployed app free to run, instant, and identical
+for every visitor, which is also what you want from something people are going to
+click through once.
+
+The mocks are not stubs: they are deterministic heuristics good enough that every
+seed lead produces a draft scoring 6/6 on the same linter the live path answers
+to. Keep live mode for local work, where the key stays on your machine.
 
 ## Stack
 
