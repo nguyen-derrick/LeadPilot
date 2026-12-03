@@ -111,6 +111,10 @@ export function checkEmail(email: EmailMessage, lead: Lead): QualityReport {
 
   // 1. Length
   const words = countWords(body);
+  // Checks that look for the absence of something (filler, hype) would all
+  // pass on an empty draft, scoring it as if it were half decent. An email
+  // with no body fails them instead: there is nothing there to be good.
+  const hasBody = words > 0;
   checks.push({
     id: "length",
     label: "Under 90 words",
@@ -155,8 +159,12 @@ export function checkEmail(email: EmailMessage, lead: Lead): QualityReport {
   checks.push({
     id: "no-filler",
     label: "No sales filler",
-    level: found.length === 0 ? "pass" : found.length === 1 ? "warn" : "fail",
-    detail: found.length ? `Found: ${found.slice(0, 3).join(", ")}` : "Clean",
+    level: !hasBody ? "fail" : found.length === 0 ? "pass" : found.length === 1 ? "warn" : "fail",
+    detail: !hasBody
+      ? "No body to check"
+      : found.length
+        ? `Found: ${found.slice(0, 3).join(", ")}`
+        : "Clean",
   });
 
   // 5. Subject line
@@ -184,8 +192,12 @@ export function checkEmail(email: EmailMessage, lead: Lead): QualityReport {
   checks.push({
     id: "tone",
     label: "No hype punctuation",
-    level: exclamations === 0 ? "pass" : exclamations === 1 ? "warn" : "fail",
-    detail: exclamations ? `${exclamations} exclamation mark${exclamations > 1 ? "s" : ""}` : "Even tone",
+    level: !hasBody ? "fail" : exclamations === 0 ? "pass" : exclamations === 1 ? "warn" : "fail",
+    detail: !hasBody
+      ? "No body to check"
+      : exclamations
+        ? `${exclamations} exclamation mark${exclamations > 1 ? "s" : ""}`
+        : "Even tone",
   });
 
   const weight = (c: QualityCheck) => (c.level === "pass" ? 1 : c.level === "warn" ? 0.5 : 0);
