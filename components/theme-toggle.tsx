@@ -16,7 +16,7 @@ export function ThemeToggle() {
     try {
       localStorage.setItem("theme", next ? "dark" : "light");
     } catch {
-      // private mode: toggle still works for this visit
+      // private mode: the toggle still works for this visit
     }
     setDark(next);
   };
@@ -25,14 +25,14 @@ export function ThemeToggle() {
     <button
       onClick={toggle}
       aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
-      className="flex h-8 w-8 items-center justify-center rounded-md border border-edge text-ink-dim transition-colors hover:border-edge-strong hover:text-ink active:scale-[0.96]"
+      className="flex h-8 w-8 items-center justify-center rounded-lg border border-edge bg-panel text-ink-dim transition-colors hover:border-edge-strong hover:text-ink active:scale-95"
     >
       {dark === null ? (
         <span className="block h-4 w-4" />
       ) : dark ? (
-        <Sun size={16} weight="bold" />
+        <Sun size={15} weight="bold" />
       ) : (
-        <Moon size={16} weight="bold" />
+        <Moon size={15} weight="bold" />
       )}
     </button>
   );

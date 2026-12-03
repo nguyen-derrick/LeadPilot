@@ -16,25 +16,29 @@ export function routeLead(
       return {
         target: "AE",
         owner: rules.aeOwner,
-        reason: `Score ${score.score} ≥ ${rules.qualifiedScore} and company size ${lead.companySize} ≥ ${rules.enterpriseSize}`,
+        slaHours: 1,
+        reason: `Score ${score.score} ≥ ${rules.qualifiedScore} and headcount ${lead.companySize.toLocaleString("en-US")} ≥ ${rules.enterpriseSize.toLocaleString("en-US")}`,
       };
     }
     return {
       target: "SMB",
       owner: rules.smbOwner,
-      reason: `Score ${score.score} ≥ ${rules.qualifiedScore} and company size ${lead.companySize} < ${rules.enterpriseSize}`,
+      slaHours: 4,
+      reason: `Score ${score.score} ≥ ${rules.qualifiedScore} and headcount ${lead.companySize.toLocaleString("en-US")} < ${rules.enterpriseSize.toLocaleString("en-US")}`,
     };
   }
   if (score.score >= rules.nurtureScore) {
     return {
       target: "Nurture",
       owner: rules.nurtureOwner,
-      reason: `Score ${score.score} in nurture band [${rules.nurtureScore}, ${rules.qualifiedScore})`,
+      slaHours: 48,
+      reason: `Score ${score.score} falls in the nurture band [${rules.nurtureScore}, ${rules.qualifiedScore})`,
     };
   }
   return {
     target: "No action",
     owner: "—",
+    slaHours: null,
     reason: `Score ${score.score} < ${rules.nurtureScore}`,
   };
 }

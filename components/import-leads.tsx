@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { parseLeadsCsv } from "@/lib/csv";
 import { usePilot } from "@/lib/store";
 
@@ -18,13 +18,26 @@ export function ImportLeadsDialog({
   const { importLeads } = usePilot();
   const [text, setText] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Escape to close and focus-on-open: a dialog you can only dismiss with the
+  // mouse is a dialog that traps keyboard users.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    areaRef.current?.focus();
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
   const load = () => {
-    const { leads, errors } = parseLeadsCsv(text);
+    const { leads, errors: parseErrors } = parseLeadsCsv(text);
     if (leads.length === 0) {
-      setErrors(errors.length ? errors : ["No parseable rows."]);
+      setErrors(parseErrors.length ? parseErrors : ["No parseable rows."]);
       return;
     }
     importLeads(leads);
@@ -35,57 +48,66 @@ export function ImportLeadsDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Paste leads CSV"
+      aria-label="Paste leads as CSV"
     >
       <div
-        className="w-full max-w-xl rounded-lg border border-edge-strong bg-panel p-5 shadow-2xl shadow-black/50"
+        className="animate-rise w-full max-w-xl rounded-xl border border-edge-strong bg-panel p-5 shadow-float"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-sm font-medium text-ink">Paste leads</h2>
+        <div className="mb-3 flex items-start justify-between gap-4">
+          <div>
+            <h2 className="text-[15px] font-semibold text-ink">Paste leads</h2>
+            <p className="mt-1 text-[11px] leading-relaxed text-ink-dim">
+              Columns:{" "}
+              <code className="font-mono text-ink">
+                name,email,company,title,company_size,source,message
+              </code>
+              . Header row optional; quote any field containing a comma.
+            </p>
+          </div>
           <button
             onClick={onClose}
-            className="text-ink-faint transition-colors hover:text-ink"
             aria-label="Close"
+            className="btn btn-quiet -mr-1 -mt-1 px-2 py-1 text-base leading-none"
           >
             ×
           </button>
         </div>
-        <p className="mb-3 text-xs leading-relaxed text-ink-dim">
-          Columns:{" "}
-          <code className="font-mono text-ink">
-            name,email,company,title,company_size,source,message
-          </code>
-          . Header row optional; quote fields containing commas.
-        </p>
+
         <textarea
+          ref={areaRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={SAMPLE}
           spellCheck={false}
-          rows={8}
-          className="w-full resize-y rounded-md border border-edge bg-surface p-3 font-mono text-xs text-ink placeholder:text-ink-faint focus-visible:border-accent focus-visible:outline-none"
+          rows={9}
+          className="input resize-y font-mono text-[11.5px] leading-relaxed"
         />
-        <div className="mt-3 flex justify-end gap-2">
-          <button
-            onClick={load}
-            disabled={text.trim().length === 0}
-            className="rounded-md bg-accent px-4 py-1.5 text-xs font-medium text-surface transition-transform active:scale-[0.98] disabled:opacity-40"
-          >
-            Add to queue
-          </button>
-        </div>
+
         {errors.length > 0 && (
-          <ul className="mt-3 space-y-1 rounded-md border border-bad/40 bg-bad/10 p-3 text-xs text-bad">
+          <ul className="mt-3 space-y-1 rounded-lg border border-bad/40 bg-bad-soft p-3 text-[11px] text-bad">
             {errors.slice(0, 5).map((err, i) => (
               <li key={i}>{err}</li>
             ))}
           </ul>
         )}
+
+        <div className="mt-4 flex justify-end gap-2">
+          <button onClick={onClose} className="btn btn-ghost">
+            Cancel
+          </button>
+          <button
+            onClick={load}
+            disabled={text.trim().length === 0}
+            className="btn btn-primary"
+          >
+            Add to queue
+          </button>
+        </div>
       </div>
     </div>
   );

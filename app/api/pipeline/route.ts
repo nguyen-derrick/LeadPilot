@@ -1,27 +1,42 @@
 import { NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import {
-  DRAFT_SCHEMA,
   DRAFT_SYSTEM,
-  ENRICH_SCHEMA,
   ENRICH_SYSTEM,
-  SCORE_SCHEMA,
   SCORE_SYSTEM,
   draftUserPrompt,
   enrichUserPrompt,
   scoreUserPrompt,
 } from "@/lib/prompts";
+import { STAGE_SCHEMAS } from "@/lib/schemas";
 import { mockDraft, mockEnrich, mockLatency, mockScore } from "@/lib/mock";
-import type { Enrichment, Lead, StageId } from "@/lib/types";
+import { routeLead } from "@/lib/rules";
+import {
+  DEFAULT_RULES,
+  type Enrichment,
+  type Lead,
+  type RouteDecision,
+  type RoutingRules,
+  type Score,
+  type StageId,
+  type Tone,
+} from "@/lib/types";
 
 export const runtime = "nodejs";
 
-const MODEL = process.env.ANTHROPIC_MODEL ?? "claude-opus-4-8";
+const MODEL = process.env.ANTHROPIC_MODEL ?? "claude-opus-5-5";
+
+type LlmStage = Exclude<StageId, "route">; // routing is local TS, never the LLM
 
 interface PipelineRequest {
-  stage: Exclude<StageId, "route">; // routing runs client-side in TS, never the LLM
+  stage: LlmStage;
   lead: Lead;
   enrichment?: Enrichment;
+  score?: Score;
+  route?: RouteDecision;
+  rules?: RoutingRules;
+  tone?: Tone;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -34,9 +49,16 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const { stage, lead, enrichment } = body;
+  const { stage, lead, enrichment, score, rules, tone = "direct" } = body;
+
   if (!stage || !lead) {
-    return NextResponse.json({ error: "stage and lead are required" }, { status: 400 });
+    return NextResponse.json(
+      { error: "stage and lead are required" },
+      { status: 400 }
+    );
+  }
+  if (!(stage in STAGE_SCHEMAS)) {
+    return NextResponse.json({ error: `Unknown stage "${stage}"` }, { status: 400 });
   }
   if ((stage === "score" || stage === "draft") && !enrichment) {
     return NextResponse.json(
@@ -44,8 +66,22 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
+  if (stage === "draft" && !score) {
+    return NextResponse.json(
+      { error: "draft requires the score, so the ask can match the routing band" },
+      { status: 400 }
+    );
+  }
 
-  // Demo mode: deterministic mocks with realistic latency
+  // The draft stage needs to know which band the lead landed in. Recomputing
+  // the route here from the same deterministic rules keeps the server from
+  // trusting a client-supplied routing decision.
+  const route =
+    stage === "draft" && score
+      ? routeLead(lead, score, rules ?? DEFAULT_RULES)
+      : undefined;
+
+  // Demo mode: deterministic mocks with realistic latency.
   if (!process.env.ANTHROPIC_API_KEY) {
     await sleep(mockLatency(stage));
     const result =
@@ -53,118 +89,115 @@ export async function POST(req: Request) {
         ? mockEnrich(lead)
         : stage === "score"
           ? mockScore(lead, enrichment!)
-          : mockDraft(lead, enrichment!);
+          : mockDraft(lead, enrichment!, score!, route!, tone);
     return NextResponse.json({ mode: "demo", result });
   }
 
-  const prompt = buildPrompt(stage, lead, enrichment);
-
   try {
-    const result = await callWithRetry(prompt);
-    return NextResponse.json({ mode: "live", result });
+    const result = await runStage(stage, {
+      lead,
+      enrichment,
+      score,
+      route,
+      tone,
+    });
+    return NextResponse.json({ mode: "live", model: MODEL, result });
   } catch (err) {
-    const message =
-      err instanceof Anthropic.APIError
-        ? `Claude API error ${err.status}: ${err.message}`
-        : err instanceof Error
-          ? err.message
-          : "Unknown error";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return NextResponse.json({ error: describeError(err) }, { status: 502 });
   }
 }
 
 function buildPrompt(
-  stage: PipelineRequest["stage"],
-  lead: Lead,
-  enrichment?: Enrichment
-): { system: string; user: string; schema: Record<string, unknown> } {
+  stage: LlmStage,
+  ctx: {
+    lead: Lead;
+    enrichment?: Enrichment;
+    score?: Score;
+    route?: RouteDecision;
+    tone: Tone;
+  }
+): { system: string; user: string } {
   switch (stage) {
     case "enrich":
-      return {
-        system: ENRICH_SYSTEM,
-        user: enrichUserPrompt(lead),
-        schema: ENRICH_SCHEMA as unknown as Record<string, unknown>,
-      };
+      return { system: ENRICH_SYSTEM, user: enrichUserPrompt(ctx.lead) };
     case "score":
       return {
         system: SCORE_SYSTEM,
-        user: scoreUserPrompt(lead, enrichment!),
-        schema: SCORE_SCHEMA as unknown as Record<string, unknown>,
+        user: scoreUserPrompt(ctx.lead, ctx.enrichment!),
       };
     case "draft":
       return {
         system: DRAFT_SYSTEM,
-        user: draftUserPrompt(lead, enrichment!),
-        schema: DRAFT_SCHEMA as unknown as Record<string, unknown>,
+        user: draftUserPrompt(
+          ctx.lead,
+          ctx.enrichment!,
+          ctx.score!,
+          ctx.route!,
+          ctx.tone
+        ),
       };
   }
 }
 
 /**
- * Calls Claude expecting JSON matching the stage schema. Structured outputs
- * (output_config.format) do the heavy lifting; the parse-and-retry-once path
- * guards older SDK/model combinations where the param is unavailable and the
- * schema is enforced by prompt alone.
+ * Calls Claude with structured outputs. The stage's Zod schema constrains
+ * generation and validates the reply, so a stage either returns data of the
+ * right shape or throws.
+ *
+ * Effort is set per stage: enrich and score are short classification calls
+ * that do not improve with more thinking, while drafting does.
  */
-async function callWithRetry(prompt: {
-  system: string;
-  user: string;
-  schema: Record<string, unknown>;
-}): Promise<unknown> {
-  const client = new Anthropic();
-
-  const attempt = async (nudge?: string): Promise<unknown> => {
-    const params = {
-      model: MODEL,
-      max_tokens: 1024,
-      system: prompt.system,
-      messages: [
-        {
-          role: "user" as const,
-          content: nudge
-            ? `${prompt.user}\n\n${nudge}`
-            : `${prompt.user}\n\nRespond with a single JSON object matching the required schema. No prose.`,
-        },
-      ],
-      output_config: {
-        format: {
-          type: "json_schema",
-          schema: prompt.schema,
-        },
-      },
-    };
-    const response = await client.messages.create(
-      params as unknown as Anthropic.MessageCreateParamsNonStreaming
-    );
-    if (response.stop_reason === "refusal") {
-      throw new Error("Model declined the request");
-    }
-    const text = response.content
-      .filter((b): b is Anthropic.TextBlock => b.type === "text")
-      .map((b) => b.text)
-      .join("");
-    return JSON.parse(extractJson(text));
-  };
-
-  try {
-    return await attempt();
-  } catch (err) {
-    if (err instanceof SyntaxError) {
-      // Malformed JSON: retry once with a sharper instruction, then fail
-      return await attempt(
-        "Your previous reply was not valid JSON. Respond with ONLY the JSON object, no code fences, no commentary."
-      );
-    }
-    throw err;
+async function runStage(
+  stage: LlmStage,
+  ctx: {
+    lead: Lead;
+    enrichment?: Enrichment;
+    score?: Score;
+    route?: RouteDecision;
+    tone: Tone;
   }
+): Promise<unknown> {
+  const client = new Anthropic();
+  const { system, user } = buildPrompt(stage, ctx);
+
+  const response = await client.messages.parse({
+    model: MODEL,
+    max_tokens: 8000,
+    system,
+    messages: [{ role: "user", content: user }],
+    output_config: {
+      effort: stage === "draft" ? "medium" : "low",
+      format: zodOutputFormat(STAGE_SCHEMAS[stage]),
+    },
+  });
+
+  if (response.stop_reason === "refusal") {
+    throw new Error("The model declined this request.");
+  }
+  if (response.stop_reason === "max_tokens") {
+    throw new Error("Response hit the token limit before it finished.");
+  }
+  if (!response.parsed_output) {
+    throw new Error("Model returned output that did not match the stage schema.");
+  }
+  return response.parsed_output;
 }
 
-/** Tolerate code fences or stray prose around the JSON object. */
-function extractJson(text: string): string {
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (fenced) return fenced[1].trim();
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start !== -1 && end > start) return text.slice(start, end + 1);
-  return text.trim();
+function describeError(err: unknown): string {
+  if (err instanceof Anthropic.AuthenticationError) {
+    return "Claude rejected the API key. Check ANTHROPIC_API_KEY.";
+  }
+  if (err instanceof Anthropic.RateLimitError) {
+    return "Rate limited by the Claude API. Try again in a moment.";
+  }
+  if (err instanceof Anthropic.NotFoundError) {
+    return `Model "${MODEL}" is not available to this key.`;
+  }
+  if (err instanceof Anthropic.APIConnectionError) {
+    return "Could not reach the Claude API.";
+  }
+  if (err instanceof Anthropic.APIError) {
+    return `Claude API error ${err.status}: ${err.message}`;
+  }
+  return err instanceof Error ? err.message : "Unknown error";
 }
