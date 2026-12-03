@@ -1,4 +1,4 @@
-import { distinctiveTokens, evidenceOverlap } from "./quality";
+import { countWords, distinctiveTokens, evidenceOverlap, WORD_LIMIT } from "./quality";
 import type {
   Draft,
   Enrichment,
@@ -398,6 +398,14 @@ const TONE_OPENERS: Record<Tone, (name: string) => string> = {
   executive: (n) => `${n},`,
 };
 
+/**
+ * Appended in the technical tone so an engineer can evaluate without a call.
+ * Kept as a constant because mockDraft has to be able to take it back out:
+ * on the longest messages it is what pushes a draft past the word limit.
+ */
+const TECHNICAL_ADDENDUM =
+  "The SDKs and the event schema are documented, so your engineers can judge it without us in the room.";
+
 function applyTone(tone: Tone, parts: { opener: string; substance: string; ask: string }) {
   if (tone === "executive") {
     // Outcome first, no mechanism, three sentences total.
@@ -406,7 +414,7 @@ function applyTone(tone: Tone, parts: { opener: string; substance: string; ask: 
   if (tone === "technical") {
     return {
       opener: parts.opener,
-      substance: `${parts.substance} The SDKs and the event schema are documented, so your engineers can judge it without us in the room.`,
+      substance: `${parts.substance} ${TECHNICAL_ADDENDUM}`,
       ask: parts.ask,
     };
   }
@@ -488,26 +496,28 @@ export function mockDraft(
   const archetype = archetypeOf(lead, hooks);
   const name = firstName(lead);
 
-  const parts = applyTone(tone, {
+  let parts = applyTone(tone, {
     opener: buildOpener(lead, hooks, archetype),
     substance: buildSubstance(lead, hooks, archetype),
     ask: buildAsk(route, archetype, hooks),
   });
 
-  let body = assemble(name, tone, parts);
-
   // Self-correction: if the template did not echo enough of their own words,
   // quote the most specific clause they wrote and lead with that instead.
   // This is the same bar the linter applies, checked against the same helper.
-  if (evidenceOverlap(body, lead.message).length < 2) {
+  if (evidenceOverlap(assemble(name, tone, parts), lead.message).length < 2) {
     const clause = salientClause(lead);
-    if (clause) {
-      body = assemble(name, tone, {
-        ...parts,
-        opener: `You said ${clause}, so I will start there.`,
-      });
-    }
+    if (clause) parts = { ...parts, opener: `You said ${clause}, so I will start there.` };
   }
+
+  // Self-correction: a long message plus the technical addendum can run past
+  // the word limit the linter enforces. Cut the addendum rather than ship a
+  // draft that fails the app's own published bar.
+  if (countWords(assemble(name, tone, parts)) > WORD_LIMIT) {
+    parts = { ...parts, substance: parts.substance.replace(` ${TECHNICAL_ADDENDUM}`, "") };
+  }
+
+  const body = assemble(name, tone, parts);
 
   return {
     subject: buildSubject(lead, hooks, archetype),
