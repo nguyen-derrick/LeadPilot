@@ -12,30 +12,43 @@ const LINKS = [
 
 export function Header({ demoMode }: { demoMode: boolean }) {
   const pathname = usePathname();
+
   return (
-    <header className="sticky top-0 z-40 border-b border-edge bg-surface/90 backdrop-blur">
-      <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between px-4 md:px-8">
+    <header className="sticky top-0 z-40 border-b border-edge bg-canvas/85 backdrop-blur-md">
+      <div className="mx-auto flex h-14 w-full max-w-[1400px] items-center justify-between gap-4 px-4 md:px-7">
         <div className="flex items-center gap-3">
-          <Link href="/" className="flex flex-col">
-            <span className="font-mono text-sm font-semibold leading-tight tracking-tight text-ink">
-              lead<span className="text-accent">pilot</span>
+          <Link href="/" className="group flex items-center gap-2.5">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-[13px] font-bold text-white shadow-soft">
+              L
             </span>
-            <span className="text-[10px] leading-tight text-ink-faint">
-              by Derrick Nguyen
+            <span className="flex flex-col leading-none">
+              <span className="text-[13px] font-semibold tracking-tight text-ink">
+                LeadPilot
+              </span>
+              <span className="mt-0.5 text-[10px] text-ink-faint">
+                by Derrick Nguyen
+              </span>
             </span>
           </Link>
+
           <span
-            className={`rounded-full border px-2 py-0.5 text-[11px] ${
+            className={`chip ml-1 ${
               demoMode
-                ? "border-edge text-ink-dim"
-                : "border-ok/40 bg-ok/10 text-ok"
+                ? "border-edge bg-panel text-ink-dim"
+                : "border-ok/30 bg-ok-soft text-ok"
             }`}
           >
-            {demoMode ? "Demo mode: mock AI responses" : "Live: Claude API"}
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                demoMode ? "bg-ink-faint" : "bg-ok animate-breathe"
+              }`}
+            />
+            {demoMode ? "Demo mode" : "Live · Claude"}
           </span>
         </div>
-        <div className="flex items-center gap-2">
-          <nav className="flex items-center gap-1">
+
+        <div className="flex items-center gap-1.5">
+          <nav className="flex items-center gap-0.5 rounded-lg border border-edge bg-panel p-0.5">
             {LINKS.map((link) => {
               const active =
                 link.href === "/"
@@ -45,10 +58,11 @@ export function Header({ demoMode }: { demoMode: boolean }) {
                 <Link
                   key={link.href}
                   href={link.href}
-                  className={`rounded-md px-3 py-1.5 text-sm transition-colors ${
+                  aria-current={active ? "page" : undefined}
+                  className={`rounded-[6px] px-3 py-1.5 text-[13px] font-medium transition-colors ${
                     active
-                      ? "bg-panel text-ink"
-                      : "text-ink-dim hover:bg-panel hover:text-ink"
+                      ? "bg-canvas-2 text-ink"
+                      : "text-ink-dim hover:text-ink"
                   }`}
                 >
                   {link.label}
