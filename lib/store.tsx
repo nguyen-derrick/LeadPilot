@@ -1,5 +1,6 @@
 "use client";
 
+import { isLead, isResult, KEYS } from "./persisted";
 import {
   createContext,
   useCallback,
@@ -69,24 +70,37 @@ export function PilotProvider({ children }: { children: ReactNode }) {
   // refreshes do not land on an empty pipeline.
   useEffect(() => {
     try {
-      const savedRules = localStorage.getItem("leadpilot.rules");
+      const savedRules = localStorage.getItem(KEYS.rules);
       if (savedRules) setRulesState({ ...DEFAULT_RULES, ...JSON.parse(savedRules) });
-      const savedTone = localStorage.getItem("leadpilot.tone");
+      const savedTone = localStorage.getItem(KEYS.tone);
       if (savedTone) setToneState(JSON.parse(savedTone) as Tone);
 
-      const savedLeads = sessionStorage.getItem("leadpilot.leads");
-      if (savedLeads) setLeads(JSON.parse(savedLeads));
-      const savedResults = sessionStorage.getItem("leadpilot.results");
+      const savedLeads = sessionStorage.getItem(KEYS.leads);
+      if (savedLeads) {
+        const parsed: unknown = JSON.parse(savedLeads);
+        if (Array.isArray(parsed) && parsed.every(isLead)) setLeads(parsed);
+      }
+
+      const savedResults = sessionStorage.getItem(KEYS.results);
       if (savedResults) {
-        const parsed = JSON.parse(savedResults) as Record<string, LeadResult>;
-        // Anything caught mid-flight by the refresh is stale, not running.
-        for (const r of Object.values(parsed)) {
-          r.timings ??= {};
-          for (const key of Object.keys(r.statuses) as StageId[]) {
-            if (r.statuses[key] === "running") r.statuses[key] = "queued";
+        const parsed: unknown = JSON.parse(savedResults);
+        const restored: Record<string, LeadResult> = {};
+        if (parsed && typeof parsed === "object") {
+          for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+            // Drop anything that is not the shape this build renders. Storage
+            // outlives deploys, so what comes back is as untrusted as a model
+            // response -- and a half-migrated result white-screens the page
+            // that reads it.
+            if (!isResult(value)) continue;
+            value.timings ??= {};
+            // Anything caught mid-flight by the refresh is stale, not running.
+            for (const key of Object.keys(value.statuses) as StageId[]) {
+              if (value.statuses[key] === "running") value.statuses[key] = "queued";
+            }
+            restored[id] = value;
           }
         }
-        setResults(parsed);
+        setResults(restored);
       }
     } catch {
       // ignore corrupt storage
@@ -95,8 +109,8 @@ export function PilotProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     try {
-      sessionStorage.setItem("leadpilot.results", JSON.stringify(results));
-      sessionStorage.setItem("leadpilot.leads", JSON.stringify(leads));
+      sessionStorage.setItem(KEYS.results, JSON.stringify(results));
+      sessionStorage.setItem(KEYS.leads, JSON.stringify(leads));
     } catch {
       // storage full or unavailable; the app still works in-memory
     }
@@ -105,7 +119,7 @@ export function PilotProvider({ children }: { children: ReactNode }) {
   const setRules = useCallback((r: RoutingRules) => {
     setRulesState(r);
     try {
-      localStorage.setItem("leadpilot.rules", JSON.stringify(r));
+      localStorage.setItem(KEYS.rules, JSON.stringify(r));
     } catch {
       /* private mode: rules still apply in-memory */
     }
@@ -114,7 +128,7 @@ export function PilotProvider({ children }: { children: ReactNode }) {
   const setTone = useCallback((t: Tone) => {
     setToneState(t);
     try {
-      localStorage.setItem("leadpilot.tone", JSON.stringify(t));
+      localStorage.setItem(KEYS.tone, JSON.stringify(t));
     } catch {
       /* private mode */
     }
@@ -287,8 +301,8 @@ export function PilotProvider({ children }: { children: ReactNode }) {
     setResults({});
     setRunningIds([]);
     try {
-      sessionStorage.removeItem("leadpilot.results");
-      sessionStorage.removeItem("leadpilot.leads");
+      sessionStorage.removeItem(KEYS.results);
+      sessionStorage.removeItem(KEYS.leads);
     } catch {
       /* ignore */
     }

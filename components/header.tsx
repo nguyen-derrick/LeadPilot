@@ -22,10 +22,10 @@ export function Header({ demoMode }: { demoMode: boolean }) {
               L
             </span>
             <span className="flex flex-col leading-none">
-              <span className="text-[13px] font-semibold tracking-tight text-ink">
+              <span className="text-[15px] font-semibold tracking-tight text-ink">
                 LeadPilot
               </span>
-              <span className="mt-0.5 text-[10px] text-ink-faint">
+              <span className="mt-1 text-[12px] font-medium text-ink-soft">
                 by Derrick Nguyen
               </span>
             </span>
