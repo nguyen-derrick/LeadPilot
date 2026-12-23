@@ -35,7 +35,7 @@ export function parseLeadsCsv(text: string): { leads: Lead[]; errors: string[] }
 
   for (const { cols, line } of header ? rows.slice(1) : rows) {
     if (cols.length < 3) {
-      errors.push(`Line ${line}: expected at least name, email and company`);
+      errors.push(`Line ${line}: expected at least name,email,company`);
       continue;
     }
     const get = (column: Column) => {

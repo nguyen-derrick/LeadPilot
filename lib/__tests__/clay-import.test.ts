@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
-import { parseLeadsCsv } from "../lib/csv.ts";
+import { parseLeadsCsv } from "../csv";
 
 test("reads a Clay-style export with its own column names and order", () => {
   const { leads, errors } = parseLeadsCsv(
