@@ -60,13 +60,14 @@ export function ImportLeadsDialog({
       >
         <div className="mb-3 flex items-start justify-between gap-4">
           <div>
-            <h2 className="text-[15px] font-semibold text-ink">Paste leads</h2>
+            <h2 className="text-[15px] font-semibold text-ink">Import Leads</h2>
             <p className="mt-1 text-[11px] leading-relaxed text-ink-dim">
               Columns:{" "}
               <code className="font-mono text-ink">
                 name,email,company,title,company_size,source,message
               </code>
-              . Header row optional; quote any field containing a comma.
+              . Exporting from Clay? Paste the whole CSV with its header row; the
+              columns are matched for you.
             </p>
           </div>
           <button

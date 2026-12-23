@@ -1,47 +1,77 @@
 import type { Lead, LeadSource } from "./types";
 
+type Column = "name" | "first" | "last" | "email" | "company" | "title" | "size" | "source" | "message";
+
+/** Column order when the list has no header row. */
+const DEFAULT_ORDER: Column[] = ["name", "email", "company", "title", "size", "source", "message"];
+
+/** Header names we understand, including the usual ones in a Clay table export. */
+const HEADERS: Record<Column, string[]> = {
+  name: ["name", "full name", "person name", "contact name"],
+  first: ["first name"],
+  last: ["last name"],
+  email: ["email", "work email", "email address", "business email"],
+  company: ["company", "company name", "organization", "account name"],
+  title: ["title", "job title", "headline"],
+  size: ["company size", "employee count", "employees", "headcount", "number of employees", "size"],
+  source: ["source", "lead source"],
+  message: ["message", "notes", "comments", "comment"],
+};
+
 /**
- * Parses pasted lead lists. Header row optional; expected columns:
- *   name,email,company,title,company_size,source,message
- * Values containing commas can be double-quoted.
+ * Reads a pasted lead list. With a header row, columns can be in any order and
+ * extra columns are ignored, so a table exported from Clay works as it is.
+ * Without one, the order is DEFAULT_ORDER. Quote values that contain commas.
  */
 export function parseLeadsCsv(text: string): { leads: Lead[]; errors: string[] } {
   const errors: string[] = [];
   const leads: Lead[] = [];
 
-  const lines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return { leads, errors: ["Nothing to parse."] };
+  const rows = splitCsv(text);
+  if (rows.length === 0) return { leads, errors: ["Nothing to parse."] };
 
-  let startIdx = 0;
-  if (/name.*email/i.test(lines[0])) startIdx = 1;
+  const header = readHeader(rows[0].cols);
+  const order = header ?? DEFAULT_ORDER;
 
-  for (let i = startIdx; i < lines.length; i++) {
-    const cols = splitCsvLine(lines[i]);
+  for (const { cols, line } of header ? rows.slice(1) : rows) {
     if (cols.length < 3) {
-      errors.push(`Line ${i + 1}: expected at least name,email,company`);
+      errors.push(`Line ${line}: expected at least name, email and company`);
       continue;
     }
-    const [name, email, company, title = "", sizeRaw = "0", sourceRaw = "contact form", ...rest] =
-      cols;
-    const size = Number(sizeRaw.replace(/[^\d]/g, "")) || 1;
-    const source = normalizeSource(sourceRaw);
+    const get = (column: Column) => {
+      const at = order.indexOf(column);
+      return at < 0 ? "" : (cols[at] ?? "");
+    };
     leads.push({
-      id: `L-${Date.now().toString(36)}-${i}`,
-      name: name || "Unknown",
-      email: email || "unknown@example.com",
-      company: company || "Unknown",
-      title,
-      companySize: size,
-      source,
-      message: rest.join(", ") || "(no message)",
+      id: `L-${Date.now().toString(36)}-${line}`,
+      name: get("name") || [get("first"), get("last")].filter(Boolean).join(" ") || "Unknown",
+      email: get("email") || "unknown@example.com",
+      company: get("company") || "Unknown",
+      title: get("title"),
+      companySize: readSize(get("size")),
+      source: normalizeSource(get("source")),
+      // Without a header, any extra commas belong to the message.
+      message: (header ? get("message") : cols.slice(6).join(", ")) || "(no message)",
     });
   }
 
   if (leads.length === 0 && errors.length === 0) errors.push("No data rows found.");
   return { leads, errors };
+}
+
+/** Returns which column each cell holds, or null when the row is not a header. */
+function readHeader(cols: string[]): (Column | null)[] | null {
+  const found = cols.map((cell) => {
+    const key = cell.toLowerCase().replace(/[_-]+/g, " ").trim();
+    return (Object.keys(HEADERS) as Column[]).find((c) => HEADERS[c].includes(key)) ?? null;
+  });
+  const has = (c: Column) => found.includes(c);
+  return has("email") && (has("name") || has("first") || has("company")) ? found : null;
+}
+
+/** "1,200" is 1200. A range such as "51-200" uses its lower end. */
+function readSize(raw: string): number {
+  return Number(raw.replace(/,/g, "").match(/\d+/)?.[0]) || 1;
 }
 
 function normalizeSource(raw: string): LeadSource {
@@ -52,26 +82,39 @@ function normalizeSource(raw: string): LeadSource {
   return "contact form";
 }
 
-function splitCsvLine(line: string): string[] {
-  const out: string[] = [];
-  let curr = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+/** Splits CSV text into rows. Quoted values may hold commas and line breaks. */
+function splitCsv(text: string): { cols: string[]; line: number }[] {
+  const rows: { cols: string[]; line: number }[] = [];
+  let cols: string[] = [];
+  let cell = "";
+  let quoted = false;
+  let line = 1;
+  let start = 1;
+  const endRow = () => {
+    cols.push(cell.trim());
+    if (cols.some(Boolean)) rows.push({ cols, line: start });
+    cols = [];
+    cell = "";
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
     if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        curr += '"';
+      if (quoted && text[i + 1] === '"') {
+        cell += '"';
         i++;
-      } else {
-        inQuotes = !inQuotes;
+      } else quoted = !quoted;
+    } else if (ch === "," && !quoted) {
+      cols.push(cell.trim());
+      cell = "";
+    } else if (ch === "\n") {
+      line++;
+      if (quoted) cell += " ";
+      else {
+        endRow();
+        start = line;
       }
-    } else if (ch === "," && !inQuotes) {
-      out.push(curr.trim());
-      curr = "";
-    } else {
-      curr += ch;
-    }
+    } else if (ch !== "\r" && ch !== "\uFEFF") cell += ch;
   }
-  out.push(curr.trim());
-  return out;
+  endRow();
+  return rows;
 }
