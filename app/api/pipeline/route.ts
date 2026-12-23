@@ -1,14 +1,8 @@
 import { NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import {
-  DRAFT_SYSTEM,
-  ENRICH_SYSTEM,
-  SCORE_SYSTEM,
-  draftUserPrompt,
-  enrichUserPrompt,
-  scoreUserPrompt,
-} from "@/lib/prompts";
+import { findDetails } from "@/lib/details";
+import { buildPrompt, type PromptContext } from "@/lib/prompts";
 import { STAGE_SCHEMAS } from "@/lib/schemas";
 import { mockDraft, mockEnrich, mockLatency, mockScore } from "@/lib/mock";
 import { routeLead } from "@/lib/rules";
@@ -103,41 +97,14 @@ export async function POST(req: Request) {
       route,
       tone,
     });
-    return NextResponse.json({ mode: "live", model: MODEL, result });
+    // Claude reads the message. Plain lookups add the other details around it.
+    const full =
+      stage === "enrich"
+        ? { ...(result as Enrichment), details: findDetails(lead, result as Enrichment) }
+        : result;
+    return NextResponse.json({ mode: "live", model: MODEL, result: full });
   } catch (err) {
     return NextResponse.json({ error: describeError(err) }, { status: 502 });
-  }
-}
-
-function buildPrompt(
-  stage: LlmStage,
-  ctx: {
-    lead: Lead;
-    enrichment?: Enrichment;
-    score?: Score;
-    route?: RouteDecision;
-    tone: Tone;
-  }
-): { system: string; user: string } {
-  switch (stage) {
-    case "enrich":
-      return { system: ENRICH_SYSTEM, user: enrichUserPrompt(ctx.lead) };
-    case "score":
-      return {
-        system: SCORE_SYSTEM,
-        user: scoreUserPrompt(ctx.lead, ctx.enrichment!),
-      };
-    case "draft":
-      return {
-        system: DRAFT_SYSTEM,
-        user: draftUserPrompt(
-          ctx.lead,
-          ctx.enrichment!,
-          ctx.score!,
-          ctx.route!,
-          ctx.tone
-        ),
-      };
   }
 }
 
@@ -151,13 +118,7 @@ function buildPrompt(
  */
 async function runStage(
   stage: LlmStage,
-  ctx: {
-    lead: Lead;
-    enrichment?: Enrichment;
-    score?: Score;
-    route?: RouteDecision;
-    tone: Tone;
-  }
+  ctx: PromptContext
 ): Promise<unknown> {
   const client = new Anthropic();
   const { system, user } = buildPrompt(stage, ctx);

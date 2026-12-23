@@ -6,9 +6,9 @@ import { Header } from "@/components/header";
 import { AppFooter } from "@/components/shell";
 import { PilotProvider } from "@/lib/store";
 
-const title = "LeadPilot: AI Lead Scoring and First Emails | Derrick Nguyen";
+const title = "LeadPilot: AI Lead Enrichment, Scoring and First Emails | Derrick Nguyen";
 const description =
-  "AI pipeline that scores each new sales lead, drafts the first email, and uses clear rules to choose who follows up.";
+  "AI workflow that enriches each new sales lead, scores it, drafts the first email, and uses clear rules to choose who follows up.";
 
 export const metadata: Metadata = {
   title,
@@ -36,7 +36,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <Header />
           <main className="s-wrap">{children}</main>
           <AppFooter
-            note="All leads are sample data for a made-up company."
+            note="Traceview, the company in the emails, is made up."
             code="https://github.com/nguyen-derrick/LeadPilot"
           />
         </PilotProvider>

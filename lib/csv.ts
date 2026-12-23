@@ -1,6 +1,6 @@
 import type { Lead, LeadSource } from "./types";
 
-type Column = "name" | "first" | "last" | "email" | "company" | "title" | "size" | "source" | "message";
+type Column = "name" | "first" | "last" | "email" | "company" | "title" | "size" | "source" | "message" | "funding" | "industry" | "tools";
 
 /** Column order when the list has no header row. */
 const DEFAULT_ORDER: Column[] = ["name", "email", "company", "title", "size", "source", "message"];
@@ -16,6 +16,10 @@ const HEADERS: Record<Column, string[]> = {
   size: ["company size", "employee count", "employees", "headcount", "number of employees", "size"],
   source: ["source", "lead source"],
   message: ["message", "notes", "comments", "comment"],
+  // Columns Clay adds when a table has already been enriched there.
+  funding: ["funding", "funding stage", "latest funding", "latest funding stage", "last funding round", "total funding", "total funding raised"],
+  industry: ["industry", "company industry", "primary industry"],
+  tools: ["technologies", "tech stack", "technology stack", "tools", "tools used"],
 };
 
 /**
@@ -42,16 +46,22 @@ export function parseLeadsCsv(text: string): { leads: Lead[]; errors: string[] }
       const at = order.indexOf(column);
       return at < 0 ? "" : (cols[at] ?? "");
     };
+    const size = readSize(get("size"));
+    const extra = Object.fromEntries(
+      (["funding", "industry", "tools"] as const).map((c) => [c, get(c).trim()]).filter(([, value]) => value)
+    );
     leads.push({
       id: `L-${Date.now().toString(36)}-${line}`,
       name: get("name") || [get("first"), get("last")].filter(Boolean).join(" ") || "Unknown",
       email: get("email") || "unknown@example.com",
       company: get("company") || "Unknown",
       title: get("title"),
-      companySize: readSize(get("size")),
+      companySize: size ?? 1,
       source: normalizeSource(get("source")),
       // Without a header, any extra commas belong to the message.
       message: (header ? get("message") : cols.slice(6).join(", ")) || "(no message)",
+      ...(size === null && { sizeUnknown: true }),
+      ...(Object.keys(extra).length > 0 && { extra }),
     });
   }
 
@@ -69,9 +79,9 @@ function readHeader(cols: string[]): (Column | null)[] | null {
   return has("email") && (has("name") || has("first") || has("company")) ? found : null;
 }
 
-/** "1,200" is 1200. A range such as "51-200" uses its lower end. */
-function readSize(raw: string): number {
-  return Number(raw.replace(/,/g, "").match(/\d+/)?.[0]) || 1;
+/** "1,200" is 1200. A range such as "51-200" uses its lower end. Null when there is no number. */
+function readSize(raw: string): number | null {
+  return Number(raw.replace(/,/g, "").match(/\d+/)?.[0]) || null;
 }
 
 function normalizeSource(raw: string): LeadSource {

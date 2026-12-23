@@ -21,11 +21,29 @@ export interface Lead {
   source: LeadSource;
   message: string;
   receivedAt?: string;
+  /** Set when an imported row had no company size. `companySize` is then 1. */
+  sizeUnknown?: boolean;
+  /** Details that came with an imported row, such as enriched Clay columns. */
+  extra?: { funding?: string; industry?: string; tools?: string };
 }
 
 export type StageId = "enrich" | "score" | "route" | "draft";
 
 export type StageStatus = "queued" | "running" | "done" | "failed";
+
+export type DetailField = "size" | "industry" | "funding" | "tools" | "seniority" | "email" | "signal";
+
+/** One added detail: what was found, where, and which places came up empty. */
+export interface Detail {
+  field: DetailField;
+  /** Null when no source had it. Never filled with a guess. */
+  value: string | null;
+  source: string | null;
+  /** Sources checked first that did not have it. */
+  tried: string[];
+  /** Who worked it out: the AI step, or a plain lookup. */
+  by: "ai" | "lookup";
+}
 
 export interface Enrichment {
   industry: string;
@@ -40,6 +58,8 @@ export interface Enrichment {
   useCase: string;
   /** Short, concrete signals pulled from the lead's own words. */
   signals: string[];
+  /** Present once the lead has been enriched. Without it, only the message has been read. */
+  details?: Detail[];
 }
 
 export type IntentLevel = "high" | "medium" | "low";
@@ -48,6 +68,8 @@ export type IntentLevel = "high" | "medium" | "low";
 export interface ScoreFactor {
   label: string;
   effect: "up" | "down";
+  /** The added detail behind it, when there is one. */
+  field?: DetailField;
 }
 
 export interface Score {
@@ -129,6 +151,8 @@ export interface LeadResult {
   statuses: Record<StageId, StageStatus>;
   enrichment?: Enrichment;
   score?: Score;
+  /** The score from the message alone, kept to compare with after enriching. */
+  before?: Score;
   route?: RouteDecision;
   draft?: Draft;
   error?: string;
@@ -140,8 +164,8 @@ export interface LeadResult {
 export const STAGES: { id: StageId; label: string; kind: "llm" | "code" }[] = [
   { id: "enrich", label: "Enrich", kind: "llm" },
   { id: "score", label: "Score", kind: "llm" },
-  { id: "route", label: "Route", kind: "code" },
-  { id: "draft", label: "Draft", kind: "llm" },
+  { id: "route", label: "Assign", kind: "code" },
+  { id: "draft", label: "Write", kind: "llm" },
 ];
 
 export function emptyResult(): LeadResult {

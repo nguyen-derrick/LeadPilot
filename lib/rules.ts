@@ -10,22 +10,24 @@ export function routeLead(
   score: Score,
   rules: RoutingRules
 ): RouteDecision {
-  const people = lead.companySize.toLocaleString("en-US");
   const size = rules.enterpriseSize.toLocaleString("en-US");
+  // An unknown size never counts as a large account.
+  const known = !lead.sizeUnknown;
+  const company = known ? `A company of ${lead.companySize.toLocaleString("en-US")}` : "";
   if (score.score >= rules.qualifiedScore) {
-    if (lead.companySize >= rules.enterpriseSize) {
+    if (known && lead.companySize >= rules.enterpriseSize) {
       return {
         target: "AE",
         owner: rules.aeOwner,
         slaHours: 1,
-        reason: `Score ${score.score} meets the ${rules.qualifiedScore} cutoff. A company of ${people} meets the ${size} cutoff for large accounts.`,
+        reason: `Score ${score.score} meets the ${rules.qualifiedScore} cutoff. ${company} meets the ${size} cutoff for large accounts.`,
       };
     }
     return {
       target: "SMB",
       owner: rules.smbOwner,
       slaHours: 4,
-      reason: `Score ${score.score} meets the ${rules.qualifiedScore} cutoff. A company of ${people} is under the ${size} cutoff for large accounts.`,
+      reason: `Score ${score.score} meets the ${rules.qualifiedScore} cutoff. ${known ? `${company} is under the ${size} cutoff for large accounts.` : "Company size is not known, so this is not treated as a large account."}`,
     };
   }
   if (score.score >= rules.nurtureScore) {

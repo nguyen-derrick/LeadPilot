@@ -30,7 +30,7 @@ export const ScoreSchema = z.object({
   missing: z.string(),
   factors: z
     .array(z.object({ label: z.string(), effect: z.enum(["up", "down"]) }))
-    .max(6),
+    .max(8),
 });
 
 export const DraftSchema = z.object({

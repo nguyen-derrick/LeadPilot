@@ -1,21 +1,24 @@
 "use client";
 
 import { useState } from "react";
-import { Play, Stop, UploadSimple } from "@phosphor-icons/react";
-import { BestLead } from "@/components/best-lead";
+import { Stop, UploadSimple } from "@phosphor-icons/react";
+import { Sparkle } from "@/components/icons";
 import { ImportLeadsDialog } from "@/components/import-leads";
 import { LeadList, type View } from "@/components/lead-list";
 import { AboutTool, Intro } from "@/components/shell";
+import { Workbench } from "@/components/workbench";
+import { SAMPLE_FACTS } from "@/lib/details";
 import { rankLeads } from "@/lib/pipeline";
 import { usePilot } from "@/lib/store";
 
 export default function LeadsPage() {
-  const { leads, results, live, running, progress, runAll, cancelRun } = usePilot();
+  const { leads, results, live, running, progress, selectedId, runAll, cancelRun } = usePilot();
   const [importing, setImporting] = useState(false);
   const [view, setView] = useState<View>("all");
 
+  const imported = leads.some((l) => !(l.id in SAMPLE_FACTS));
   const ranked = rankLeads(leads, results);
-  const best = ranked.find((r) => r.rank === 1);
+  const current = ranked.find((r) => r.lead.id === selectedId) ?? ranked[0];
 
   return (
     <>
@@ -31,35 +34,47 @@ export default function LeadsPage() {
                 <Stop size={17} weight="fill" aria-hidden="true" /> Stop, {progress.done} of {progress.total} Done
               </button>
             ) : (
-              <button type="button" className="s-btn s-btn-main" onClick={runAll} disabled={running}>
-                <Play size={17} weight="fill" aria-hidden="true" /> Run It Again
+              <button type="button" className="s-btn" onClick={runAll} disabled={running}>
+                <span className="text-brand"><Sparkle size={17} /></span> Enrich All {leads.length}
               </button>
             )}
           </>
         }
       >
-        AI pipeline that scores each new sales lead and drafts the first email. Clear rules, not AI, choose who follows
-        up, so each handoff can be explained.
+        AI workflow that enriches each new sales lead, scores it, and drafts the first email. Clear rules, not AI, choose
+        who follows up, so each handoff can be explained.
       </Intro>
 
-      {best?.result && <BestLead key={best.lead.id} lead={best.lead} result={best.result} total={leads.length} />}
+      <Workbench row={current} ranked={ranked} onImport={() => setImporting(true)} />
 
       <p className="s-sub mt-3">
+        {imported
+          ? "The first 24 leads and their added details are sample data. Imported leads only use what is in their own row."
+          : "All leads and added details are sample data."}{" "}
         {live
-          ? "Connected to the Claude API. The leads you see on arrival use fixed logic; run them again for live results."
-          : "This public version uses fixed logic, not live AI. With a key, the same steps call the Claude API."}
+          ? "First looks use fixed logic, and enriching a lead calls the Claude API."
+          : "This public version uses fixed logic, not live AI. With a key, the same prompts go to the Claude API."}
       </p>
 
-      <LeadList ranked={ranked} bestId={best?.lead.id} view={view} setView={setView} />
+      <LeadList ranked={ranked} currentId={current.lead.id} view={view} setView={setView} />
 
       <AboutTool
         steps={[
-          ["Bring In Leads", "Import a CSV file from Clay or any spreadsheet."],
-          ["Score Each One", "AI reads the message and gives a score with reasons."],
-          ["Pick Who Follows Up", "Rules use the score and company size."],
-          ["Draft the Email", "AI writes it, then six checks review the wording."],
+          ["Enrich", "AI reads the message, and lookups add details such as funding and tools."],
+          ["Score and Assign", "AI gives a score with reasons. Rules pick who follows up."],
+          ["Write and Check", "AI drafts the email, then six checks review the wording."],
         ]}
-        tools={["Claude API", "Clay", "Lead Scoring", "Lead Routing", "Email Outreach", "Go-to-Market"]}
+        skills={[
+          ["Skills", [
+            "Prompt Engineering", "AI Workflow Design", "Structured Outputs", "Lead Enrichment", "Lead Scoring",
+            "Email Outreach", "Go-to-Market", "UX Design", "Process Thinking", "Clear Communication", "Problem Solving",
+            "Attention to Detail",
+          ]],
+          ["Software and Libraries", [
+            "Claude API", "Claude Opus", "Claude Code", "Clay", "Next.js", "React", "TypeScript", "Tailwind CSS", "Vitest",
+            "GitHub Actions", "Vercel",
+          ]],
+        ]}
       />
 
       <ImportLeadsDialog open={importing} onClose={() => setImporting(false)} onImported={() => setView("imported")} />

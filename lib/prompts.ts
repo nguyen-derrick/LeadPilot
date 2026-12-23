@@ -1,21 +1,24 @@
 import { BANNED_PHRASES, SUBJECT_WORD_LIMIT, WORD_LIMIT } from "./quality";
-import type { Enrichment, Lead, RouteDecision, Score, Tone } from "./types";
+import { FIELDS } from "./details";
+import type { Enrichment, Lead, RouteDecision, Score, StageId, Tone } from "./types";
 
 /**
- * The prompts sent to Claude when a key is set. The Prompts page shows these
- * same strings, so what a visitor reads is what runs.
+ * The prompts sent to Claude when a key is set. The server and the page both
+ * get them from buildPrompt below, so what a visitor reads is what runs.
  */
 
 export const VENDOR_CONTEXT = `You work inbound for Traceview, a product analytics platform: funnels, retention cohorts, session replay, mobile SDKs, and warehouse export. Customers are product, growth, and data teams at software companies, typically 20+ employees. Not a fit: agencies reselling analytics, students, job seekers, and anything unrelated to product analytics.`;
 
 function leadBlock(lead: Lead): string {
+  const imported = Object.entries(lead.extra ?? {}).map(([key, value]) => `${key}: ${value}`);
   return [
     `Name: ${lead.name}`,
     `Email: ${lead.email}`,
     `Company: ${lead.company}`,
     `Title: ${lead.title}`,
-    `Company size: ${lead.companySize}`,
+    `Company size: ${lead.sizeUnknown ? "unknown" : lead.companySize}`,
     `Source: ${lead.source}`,
+    ...(imported.length ? [`Imported details: ${imported.join("; ")}`] : []),
     `Message: """${lead.message}"""`,
   ].join("\n");
 }
@@ -72,12 +75,17 @@ Rules that override the bands:
 - Competitor employees researching the space score under 15 no matter how fluent the question. Recon is usually the most technically impressive message in the queue; that is the tell, not a qualification.
 - A student or academic request scores under 15 even when the use case is real.
 - Company size is a fit input, not an intent input. A 12-person team with budget approved outranks a 5,000-person team browsing an ebook.
+- Added details, such as funding, tools and buying signals, count toward fit and timing. Treat a missing detail as unknown, never as a negative.
 - Do not reward politeness, length, or correct spelling. A typo-ridden message with a contract end date is a better lead than a polished one without.
 
-The rationale is read by the rep who has to act on it, so be concrete: name the signal that drove the score. "missing" names the single piece of information that would most move this score, in a few words. "factors" lists up to six reasons, strongest first, each a label of two to six plain words with an effect of "up" or "down".`;
+The rationale is read by the rep who has to act on it, so be concrete: name the signal that drove the score. "missing" names the single piece of information that would most move this score, in a few words. "factors" lists up to eight reasons, strongest first, each a label of two to six plain words with an effect of "up" or "down".`;
 
 export function scoreUserPrompt(lead: Lead, enrichment: Enrichment): string {
-  return `Score this lead.\n\n${leadBlock(lead)}\n\nEnrichment: industry=${enrichment.industry}; seniority=${enrichment.seniority}; use case=${enrichment.useCase}; signals=${enrichment.signals.join(" | ") || "none"}`;
+  // What the AI step read is on the line above, so only the looked-up details are listed.
+  const added = (enrichment.details ?? [])
+    .filter((d) => d.by === "lookup" && d.field !== "size")
+    .map((d) => `${FIELDS.find((f) => f.id === d.field)!.label.toLowerCase()}=${d.value ?? "not found"}`);
+  return `Score this lead.\n\n${leadBlock(lead)}\n\nEnrichment: industry=${enrichment.industry}; seniority=${enrichment.seniority}; use case=${enrichment.useCase}; signals=${enrichment.signals.join(" | ") || "none"}${added.length ? `\nAdded details: ${added.join("; ")}` : ""}`;
 }
 
 export const SCORE_SCHEMA = {
@@ -89,7 +97,7 @@ export const SCORE_SCHEMA = {
     missing: { type: "string" },
     factors: {
       type: "array",
-      maxItems: 6,
+      maxItems: 8,
       items: {
         type: "object",
         properties: {
@@ -203,15 +211,46 @@ export const DRAFT_SCHEMA = {
 } as const;
 
 // ---------------------------------------------------------------------------
-// Prompts page content
+// One prompt, ready to send
 // ---------------------------------------------------------------------------
 
+export interface PromptContext {
+  lead: Lead;
+  enrichment?: Enrichment;
+  score?: Score;
+  route?: RouteDecision;
+  tone: Tone;
+}
+
+/** The two parts of one Claude call: the fixed instructions, and this lead. */
+export function buildPrompt(stage: Exclude<StageId, "route">, ctx: PromptContext): { system: string; user: string } {
+  switch (stage) {
+    case "enrich":
+      return { system: ENRICH_SYSTEM, user: enrichUserPrompt(ctx.lead) };
+    case "score":
+      return { system: SCORE_SYSTEM, user: scoreUserPrompt(ctx.lead, ctx.enrichment!) };
+    case "draft":
+      return { system: DRAFT_SYSTEM, user: draftUserPrompt(ctx.lead, ctx.enrichment!, ctx.score!, ctx.route!, ctx.tone) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The thinking behind each prompt
+// ---------------------------------------------------------------------------
+
+export interface Decision {
+  title: string;
+  text: string;
+  /** The exact words in the prompt it points at. A test checks they are there. */
+  quote?: string;
+}
+
 export interface PromptNote {
-  stage: string;
+  stage: StageId;
   title: string;
   kind: "llm" | "code";
   summary: string;
-  decisions: string[];
+  decisions: Decision[];
   system: string;
   schema: unknown;
 }
@@ -219,13 +258,14 @@ export interface PromptNote {
 export const PROMPT_NOTES: PromptNote[] = [
   {
     stage: "enrich",
-    title: "Read",
+    title: "Enrich",
     kind: "llm",
-    summary: "Works out the industry, how senior the person is, and what they need.",
+    summary: "AI reads the message for the industry, role and need. Lookups add the rest.",
     decisions: [
-      "Seniority comes from a fixed list, so the rules after it never have to guess.",
-      "The model is told not to invent. A made-up industry would quietly change the score.",
-      "Key phrases are copied from the message, so a salesperson can see the evidence.",
+      { title: "Told Not to Guess", text: "Guesses would skew the score.", quote: "Infer; do not invent." },
+      { title: "Role Level From a Fixed List", text: "The next steps can rely on it.", quote: "exactly one of c-level, vp, director, manager, ic, student, unknown" },
+      { title: "Evidence in Their Words", text: "Each phrase can be traced.", quote: "quoted or closely paraphrased from their own message" },
+      { title: "Fewer Beats Made Up", text: "Two true signals beat four.", quote: "return fewer rather than inventing one" },
     ],
     system: ENRICH_SYSTEM,
     schema: ENRICH_SCHEMA,
@@ -234,12 +274,12 @@ export const PROMPT_NOTES: PromptNote[] = [
     stage: "score",
     title: "Score",
     kind: "llm",
-    summary: "Gives each lead a number from 0 to 100, with the reasons behind it.",
+    summary: "AI gives each lead a number from 0 to 100, with the reasons behind it.",
     decisions: [
-      "Each score range names the evidence it needs. Without that, most leads land between 60 and 80.",
-      "Students and competitors always score low, however well their message is written.",
-      "Good spelling earns nothing. A messy note with a contract end date beats a polished one without.",
-      "It names the one missing fact worth asking for next.",
+      { title: "High Scores Need Evidence", text: "A date or budget, not a hunch.", quote: "A timeline, a budget, a contract end date, or a named incumbent they are replacing." },
+      { title: "Missing Is Not Negative", text: "Gaps never lower a score.", quote: "Treat a missing detail as unknown, never as a negative." },
+      { title: "Good Spelling Earns Nothing", text: "A messy note can still win.", quote: "Do not reward politeness, length, or correct spelling." },
+      { title: "Reasons, Not Just a Score", text: "Each one points up or down.", quote: "lists up to eight reasons, strongest first" },
     ],
     system: SCORE_SYSTEM,
     schema: SCORE_SCHEMA,
@@ -248,11 +288,11 @@ export const PROMPT_NOTES: PromptNote[] = [
     stage: "route",
     title: "Assign",
     kind: "code",
-    summary: "Picks who follows up and how soon. This step is rules, so there is no prompt.",
+    summary: "Rules pick who follows up and how soon, so there is no prompt.",
     decisions: [
-      "The same score and company size always go to the same person.",
-      "A sales team can change the cutoffs on the Rules page without touching AI.",
-      "Every handoff comes with the numbers that decided it.",
+      { title: "Same Lead, Same Answer", text: "The same score and company size always go to the same person." },
+      { title: "Easy to Change", text: "A sales team can move the cutoffs without touching AI." },
+      { title: "Easy to Explain", text: "Every handoff comes with the numbers that decided it." },
     ],
     system:
       "Score 70 or more, 200 people or more    Large Accounts, within 1 hour\nScore 70 or more, under 200 people       Small Accounts, within 4 hours\nScore 40 to 69                           Stay in Touch, within 48 hours\nScore under 40                           No Follow-Up, no email written",
@@ -262,12 +302,12 @@ export const PROMPT_NOTES: PromptNote[] = [
     stage: "draft",
     title: "Write",
     kind: "llm",
-    summary: "Writes the first email and two follow-ups, matched to the lead and the tone you pick.",
+    summary: "AI writes the first email and two follow-ups, in the tone you pick.",
     decisions: [
-      "The ask fits the lead. Someone ready to buy gets a meeting time; someone browsing gets a guide.",
-      `The email stays under ${WORD_LIMIT} words and opens with something the lead wrote.`,
-      "The list of banned sales phrases is the same one the email checks use.",
-      "Each follow-up has to add something new, and the second one says it is the last.",
+      { title: "Opens With Their Words", text: "Proof that someone read it.", quote: "The first sentence must refer to something specific they wrote." },
+      { title: "One Clear Ask", text: "One question is easy to answer.", quote: "Exactly one ask." },
+      { title: "The Ask Fits the Score", text: "No meeting request too early.", quote: "do not ask for a meeting" },
+      { title: "A List of Banned Phrases", text: "The email checks use it too.", quote: "Never use any of these phrases:" },
     ],
     system: DRAFT_SYSTEM,
     schema: DRAFT_SCHEMA,

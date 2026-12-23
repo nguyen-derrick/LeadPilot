@@ -1,48 +1,51 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
 import { Clock } from "@phosphor-icons/react";
-import { Arrow, Fork, Sparkle } from "./icons";
+import { Arrow } from "./icons";
 import { markPhrases } from "@/lib/pipeline";
-import { ROUTE_LABELS, type Lead, type LeadResult, type RouteDecision, type RouteTarget, type Score, type StageId } from "@/lib/types";
+import { ROUTE_LABELS, type Lead, type LeadResult, type RouteDecision, type RouteTarget, type Score, type ScoreFactor } from "@/lib/types";
 
 /* The pieces shared by the best-lead card, the list and the lead page. */
 
-const STEPS: { id: StageId; name: string; short: string; kind: "llm" | "code" }[] = [
-  { id: "enrich", name: "Reads the Message", short: "Read", kind: "llm" },
-  { id: "score", name: "Scores the Lead", short: "Score", kind: "llm" },
-  { id: "route", name: "Picks Who Follows Up", short: "Assign", kind: "code" },
-  { id: "draft", name: "Writes the Email", short: "Write", kind: "llm" },
-];
+/** Eases a number to its new value, so a score change is seen and not just read. */
+function useCount(value: number | undefined) {
+  const [shown, setShown] = useState(value);
+  const from = useRef(value);
+  useEffect(() => {
+    const start = from.current;
+    from.current = value;
+    if (value === undefined || start === undefined || start === value || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setShown(value);
+      return;
+    }
+    const began = performance.now();
+    let frame = requestAnimationFrame(function step(now) {
+      const t = Math.min(1, (now - began) / 700);
+      setShown(Math.round(start + (value - start) * (1 - (1 - t) ** 3)));
+      if (t < 1) frame = requestAnimationFrame(step);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [value]);
+  return shown;
+}
 
-const STATUS_TEXT = { queued: "waiting", running: "working", done: "done", failed: "did not finish" };
-
-/** The four steps, lit up as they happen. A star is AI, a fork is a rule. */
-export function Steps({ result }: { result?: LeadResult }) {
+/** How far enriching moved the score, with an arrow for the direction. */
+export function Change({ before, after, words = false }: { before?: Score; after?: Score; words?: boolean }) {
+  if (!before || !after) return null;
+  const by = after.score - before.score;
+  if (by === 0) return words ? <span className="s-pill">No Change</span> : null;
   return (
-    <ol className="lp-steps" aria-label="Steps for This Lead">
-      {STEPS.map(({ id, name, short, kind }) => {
-        // Leads with no follow-up stop before the email.
-        const skipped = id === "draft" && result?.route?.target === "No action";
-        const status = skipped ? "queued" : (result?.statuses[id] ?? "queued");
-        return (
-          <li key={id} className="lp-step">
-            <span className="lp-dot" data-kind={kind} data-status={status}>
-              {kind === "llm" ? <Sparkle size={19} /> : <Fork size={19} />}
-            </span>
-            <span className="lp-step-text">
-              <b>
-                <span className="hidden md:inline" style={{ font: "inherit", color: "inherit" }}>{name}</span>
-                <span className="md:hidden" style={{ font: "inherit", color: "inherit" }}>{short}</span>
-              </b>
-              <span>{skipped ? "Skipped" : kind === "llm" ? "AI" : "Rule"}</span>
-              {!skipped && <span className="sr-only">, {STATUS_TEXT[status]}</span>}
-            </span>
-          </li>
-        );
-      })}
-    </ol>
+    <span className={`s-pill ${by > 0 ? "s-pill-good" : "s-pill-bad"}`}>
+      <span aria-hidden="true">{by > 0 ? "▲" : "▼"} {Math.abs(by)}</span>
+      <span className="sr-only">{by > 0 ? "Up" : "Down"} {Math.abs(by)}</span>
+      {words && " After Enriching"}
+    </span>
   );
 }
 
 export function ScoreRing({ score, size = 46, draw = false }: { score?: number; size?: number; draw?: boolean }) {
+  const shown = useCount(score);
   const width = size > 60 ? 9 : 10;
   const r = 50 - width / 2;
   const full = 2 * Math.PI * r;
@@ -64,7 +67,7 @@ export function ScoreRing({ score, size = 46, draw = false }: { score?: number; 
           />
         )}
       </svg>
-      <span aria-hidden="true">{score ?? "–"}</span>
+      <span aria-hidden="true">{shown ?? "–"}</span>
     </span>
   );
 }
@@ -136,9 +139,15 @@ export function Message({ lead, phrases }: { lead: Lead; phrases: string[] }) {
 /** Reasons with an arrow each, or the one-line reason for older results. */
 export function Reasons({ score }: { score: Score }) {
   if (!score.factors?.length) return <p>{score.rationale}</p>;
+  return <FactorList factors={score.factors} />;
+}
+
+export function FactorList({ factors, layout = "columns" }: {
+  factors: ScoreFactor[]; layout?: "columns" | "stack" | "flow";
+}) {
   return (
-    <ul className="flex flex-wrap gap-x-5 gap-y-1.5 sm:grid sm:grid-cols-2">
-      {score.factors.map(({ label, effect }) => (
+    <ul className={`flex flex-wrap gap-x-5 gap-y-1.5 ${{ columns: "sm:grid sm:grid-cols-2", stack: "lg:grid", flow: "" }[layout]}`}>
+      {factors.map(({ label, effect }) => (
         <li key={label} className="flex items-baseline gap-2">
           <span className={`flex-none ${effect === "up" ? "text-good" : "text-bad"}`}>
             <Arrow up={effect === "up"} />
@@ -150,12 +159,13 @@ export function Reasons({ score }: { score: Score }) {
   );
 }
 
+/** "demo request" as "Demo request form". */
+export function sourceName({ source }: Lead) {
+  return source.charAt(0).toUpperCase() + source.slice(1) + (source === "demo request" ? " form" : "");
+}
+
 export function describe(lead: Lead) {
   const known = !/^(?:n\/a|none|\?|unknown|self|)$/i.test(lead.company.trim());
   const title = lead.title && lead.title.charAt(0).toUpperCase() + lead.title.slice(1);
   return [title, known ? lead.company : ""].filter(Boolean).join(", ") || "No company given";
-}
-
-export function peopleCount(n: number) {
-  return `${n.toLocaleString("en-US")} ${n === 1 ? "person" : "people"}`;
 }

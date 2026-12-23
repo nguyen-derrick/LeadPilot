@@ -15,7 +15,7 @@ import { DEFAULT_RULES, TONES, type Lead, type LeadResult, type RoutingRules, ty
  *   2. Shape checks on the way in, so a partial write, a hand-edited value or
  *      a version we failed to bump is dropped rather than rendered.
  */
-const VERSION = "v2";
+const VERSION = "v3";
 
 export const KEYS = {
   rules: `leadpilot.${VERSION}.rules`,
@@ -30,6 +30,11 @@ const LEGACY_KEYS = [
   "leadpilot.tone",
   "leadpilot.leads",
   "leadpilot.results",
+  // Scores from before leads could be enriched. They count things a first look does not.
+  "leadpilot.v2.rules",
+  "leadpilot.v2.tone",
+  "leadpilot.v2.leads",
+  "leadpilot.v2.results",
 ];
 
 const STAGE_IDS: StageId[] = ["enrich", "score", "route", "draft"];
@@ -53,12 +58,29 @@ export function isLead(value: unknown): value is Lead {
     isStr(value.title) &&
     isNum(value.companySize) &&
     isStr(value.source) &&
-    isStr(value.message)
+    isStr(value.message) &&
+    // Added later, so older leads are valid without them.
+    (value.extra === undefined || (isObject(value.extra) && Object.values(value.extra).every(isStr)))
   );
 }
 
 function isEmail(v: unknown): boolean {
   return isObject(v) && isStr(v.subject) && isStr(v.body);
+}
+
+function isScore(score: unknown): boolean {
+  if (!isObject(score)) return false;
+  if (!isNum(score.score) || !isStr(score.intent)) return false;
+  if (!isStr(score.rationale) || !isStr(score.missing)) return false;
+  // Added later than the rest, so older results are valid without it.
+  if (score.factors === undefined) return true;
+  return Array.isArray(score.factors) && score.factors.every((f) => isObject(f) && isStr(f.label) && isStr(f.effect));
+}
+
+const isStrOrNull = (v: unknown) => v === null || isStr(v);
+
+function isDetail(v: unknown): boolean {
+  return isObject(v) && isStr(v.field) && isStrOrNull(v.value) && isStrOrNull(v.source) && strArray(v.tried) && isStr(v.by);
 }
 
 /**
@@ -74,24 +96,18 @@ export function isResult(value: unknown): value is LeadResult {
     if (!STATUSES.includes(value.statuses[stage] as string)) return false;
   }
 
-  const { enrichment, score, route, draft } = value;
+  const { enrichment, score, before, route, draft } = value;
 
   if (enrichment !== undefined) {
     if (!isObject(enrichment)) return false;
     if (!isStr(enrichment.industry) || !isStr(enrichment.seniority)) return false;
     if (!isStr(enrichment.useCase) || !strArray(enrichment.signals)) return false;
+    const { details } = enrichment;
+    if (details !== undefined && !(Array.isArray(details) && details.every(isDetail))) return false;
   }
 
-  if (score !== undefined) {
-    if (!isObject(score)) return false;
-    if (!isNum(score.score) || !isStr(score.intent)) return false;
-    if (!isStr(score.rationale) || !isStr(score.missing)) return false;
-    // Added later than the rest, so older results are valid without it.
-    if (score.factors !== undefined) {
-      if (!Array.isArray(score.factors)) return false;
-      if (!score.factors.every((f) => isObject(f) && isStr(f.label) && isStr(f.effect))) return false;
-    }
-  }
+  if (score !== undefined && !isScore(score)) return false;
+  if (before !== undefined && !isScore(before)) return false;
 
   if (route !== undefined) {
     if (!isObject(route)) return false;

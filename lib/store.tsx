@@ -12,11 +12,12 @@ import {
 } from "react";
 import { SEED_LEADS } from "./leads";
 import { isLead, isResult, KEYS, readRules, readTone } from "./persisted";
-import { mergeSaved, processSamples, rankLeads } from "./pipeline";
+import { firstLook, mergeSaved, messageOnly, processSamples, rankLeads } from "./pipeline";
 import { routeLead } from "./rules";
 import {
   DEFAULT_RULES,
   emptyResult,
+  type DetailField,
   type Draft,
   type Enrichment,
   type Lead,
@@ -30,6 +31,13 @@ import {
 
 /** Leads processed at the same time. */
 const CONCURRENCY = 3;
+
+/** How long one source is shown while a lead is enriched on screen. */
+const PROBE_MS = 230;
+
+/** A pause that visitors who asked for less motion do not sit through. */
+const pause = (ms: number) =>
+  matchMedia("(prefers-reduced-motion: reduce)").matches ? Promise.resolve() : new Promise((r) => setTimeout(r, ms));
 
 const STATUS = (enrich: StageStatus, score: StageStatus, route: StageStatus, draft: StageStatus) => ({
   enrich,
@@ -47,7 +55,15 @@ interface PilotState {
   running: boolean;
   /** Progress of the current batch, or null when none is running. */
   progress: { done: number; total: number } | null;
-  runLead: (id: string) => Promise<void>;
+  /** The lead on screen: the one picked, or the best one. */
+  selectedId: string | undefined;
+  select: (id: string) => void;
+  /** The source being checked right now, while a lead is enriched on screen. */
+  probe: { id: string; field: DetailField; source: string } | null;
+  /** Runs every step for one lead, filling in its details one by one. */
+  enrichLead: (id: string) => Promise<void>;
+  /** Takes one lead back to its first look. */
+  undoLead: (id: string) => void;
   runMany: (ids: string[]) => Promise<void>;
   runAll: () => Promise<void>;
   cancelRun: () => void;
@@ -76,6 +92,8 @@ export function PilotProvider({ live, children }: { live: boolean; children: Rea
   const [rules, setRulesState] = useState<RoutingRules>(DEFAULT_RULES);
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [progress, setProgress] = useState<PilotState["progress"]>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [probe, setProbe] = useState<PilotState["probe"]>(null);
   const [restored, setRestored] = useState(false);
 
   // Refs, so a run in flight always reads the latest values.
@@ -127,6 +145,14 @@ export function PilotProvider({ live, children }: { live: boolean; children: Rea
     save("local", KEYS.rules, r);
   }, []);
 
+  const selectedId = useMemo(() => {
+    if (picked && leads.some((l) => l.id === picked)) return picked;
+    const ranked = rankLeads(leads, results);
+    return (ranked.find((r) => r.rank === 1) ?? ranked[0])?.lead.id;
+  }, [picked, leads, results]);
+  const selectedRef = useRef(selectedId);
+  selectedRef.current = selectedId;
+
   const patch = useCallback((id: string, update: (prev: LeadResult) => LeadResult) => {
     setResults((prev) => ({ ...prev, [id]: update(prev[id] ?? emptyResult()) }));
   }, []);
@@ -167,6 +193,7 @@ export function PilotProvider({ live, children }: { live: boolean; children: Rea
       try {
         await work(alive);
       } catch (err) {
+        setProbe((p) => (p?.id === id ? null : p));
         // After a reset the lead may be gone, and reset has already tidied up.
         if (!leadsRef.current.some((l) => l.id === id)) return;
         const error = err instanceof Cancelled ? undefined : err instanceof Error ? err.message : "Something went wrong.";
@@ -180,27 +207,55 @@ export function PilotProvider({ live, children }: { live: boolean; children: Rea
   );
 
   const runLead = useCallback(
-    async (id: string) => {
+    async (id: string, onScreen = false) => {
       const lead = leadsRef.current.find((l) => l.id === id);
       if (!lead) return;
       const tone = toneRef.current;
+      const first = firstLook(lead, rulesRef.current, tone);
 
       await guarded(id, async (alive) => {
-        // The old result stays on screen while each step replaces it.
-        patch(id, (r) => ({ ...r, error: undefined, statuses: STATUS("running", "queued", "queued", "queued") }));
+        // The lead on screen starts again from its first look. The others keep
+        // their old result until each step replaces it.
+        patch(id, (r) => ({
+          ...(onScreen ? first : r),
+          error: undefined,
+          statuses: STATUS("running", "queued", "queued", "queued"),
+        }));
         const enrichment = (await callStage("enrich", lead)) as Enrichment;
         alive();
+        if (onScreen) {
+          const read = messageOnly(enrichment);
+          const details = enrichment.details ?? [];
+          for (const [i, d] of details.entries()) {
+            for (const source of d.source ? [...d.tried, d.source] : d.tried) {
+              setProbe({ id, field: d.field, source });
+              await pause(PROBE_MS);
+              alive();
+            }
+            patch(id, (r) => ({ ...r, enrichment: { ...read, details: details.slice(0, i + 1) } }));
+          }
+          setProbe(null);
+        }
         patch(id, (r) => ({ ...r, enrichment, statuses: STATUS("done", "running", "queued", "queued") }));
 
-        const score = (await callStage("score", lead, { enrichment })) as Score;
+        // With a key, Claude scores the message alone too, so the two compare.
+        const [score, before] = (await Promise.all([
+          callStage("score", lead, { enrichment }),
+          live ? callStage("score", lead, { enrichment: messageOnly(enrichment) }) : first.score,
+        ])) as [Score, Score];
         alive();
+        if (onScreen) {
+          patch(id, (r) => ({ ...r, score, before, statuses: STATUS("done", "done", "running", "queued") }));
+          await pause(450);
+          alive();
+        }
         // Who follows up is a rule, so it runs here and never waits on a model.
         const route = routeLead(lead, score, rulesRef.current);
         if (route.target === "No action") {
-          patch(id, () => ({ enrichment, score, route, statuses: STATUS("done", "done", "done", "done") }));
+          patch(id, () => ({ enrichment, score, before, route, statuses: STATUS("done", "done", "done", "done") }));
           return;
         }
-        patch(id, (r) => ({ ...r, score, route, statuses: STATUS("done", "done", "done", "running") }));
+        patch(id, (r) => ({ ...r, score, before, route, statuses: STATUS("done", "done", "done", "running") }));
 
         const draft = (await callStage("draft", lead, { enrichment, score, tone })) as Omit<Draft, "tone">;
         alive();
@@ -212,7 +267,7 @@ export function PilotProvider({ live, children }: { live: boolean; children: Rea
         }));
       });
     },
-    [callStage, guarded, patch]
+    [callStage, guarded, live, patch]
   );
 
   /** Writes the email again in another tone. The score and owner stay put. */
@@ -240,7 +295,7 @@ export function PilotProvider({ live, children }: { live: boolean; children: Rea
   );
 
   const runMany = useCallback(
-    async (ids: string[]) => {
+    async (ids: string[], onScreenId?: string) => {
       if (ids.length === 0) return;
       const run = ++runRef.current;
       const queue = [...ids];
@@ -248,7 +303,8 @@ export function PilotProvider({ live, children }: { live: boolean; children: Rea
       await Promise.all(
         Array.from({ length: Math.min(CONCURRENCY, ids.length) }, async () => {
           while (queue.length > 0 && runRef.current === run) {
-            await runLead(queue.shift()!);
+            const id = queue.shift()!;
+            await runLead(id, id === onScreenId);
             if (runRef.current === run) setProgress((p) => p && { ...p, done: p.done + 1 });
           }
         })
@@ -258,10 +314,30 @@ export function PilotProvider({ live, children }: { live: boolean; children: Rea
     [runLead]
   );
 
-  /** Best lead first, so the top of the page moves right away. */
-  const runAll = useCallback(
-    () => runMany(rankLeads(leadsRef.current, resultsRef.current).map((r) => r.lead.id)),
-    [runMany]
+  /** Best lead first. The lead on screen stays put until the end, then the new best one takes over. */
+  const runAll = useCallback(async () => {
+    setPicked(selectedRef.current ?? null);
+    const run = runRef.current + 1;
+    await runMany(rankLeads(leadsRef.current, resultsRef.current).map((r) => r.lead.id));
+    if (runRef.current === run) setPicked(null);
+  }, [runMany]);
+
+  const enrichLead = useCallback(
+    async (id: string) => {
+      setPicked(id);
+      await runLead(id, true);
+    },
+    [runLead]
+  );
+
+  const undoLead = useCallback(
+    (id: string) => {
+      const lead = leadsRef.current.find((l) => l.id === id);
+      if (!lead) return;
+      setPicked(id);
+      patch(id, () => firstLook(lead, rulesRef.current, toneRef.current));
+    },
+    [patch]
   );
 
   const cancelRun = useCallback(() => {
@@ -276,12 +352,18 @@ export function PilotProvider({ live, children }: { live: boolean; children: Rea
     [patch]
   );
 
-  /** Adds the leads to the top of the list and processes them. */
+  /** Adds the leads to the top of the list, opens the first one and processes them all. */
   const importLeads = useCallback(
     (incoming: Lead[]) => {
       leadsRef.current = [...incoming, ...leadsRef.current];
       setLeads(leadsRef.current);
-      void runMany(incoming.map((l) => l.id));
+      resultsRef.current = {
+        ...resultsRef.current,
+        ...Object.fromEntries(incoming.map((l) => [l.id, firstLook(l, rulesRef.current, toneRef.current)])),
+      };
+      setResults(resultsRef.current);
+      setPicked(incoming[0]?.id ?? null);
+      void runMany(incoming.map((l) => l.id), incoming[0]?.id);
     },
     [runMany]
   );
@@ -292,6 +374,8 @@ export function PilotProvider({ live, children }: { live: boolean; children: Rea
     leadsRef.current = SEED_LEADS;
     setProgress(null);
     setRunningIds([]);
+    setPicked(null);
+    setProbe(null);
     setLeads(SEED_LEADS);
     setRules(DEFAULT_RULES);
     save("local", KEYS.tone, "direct");
@@ -301,12 +385,12 @@ export function PilotProvider({ live, children }: { live: boolean; children: Rea
   const running = runningIds.length > 0;
   const value = useMemo<PilotState>(
     () => ({
-      leads, results, rules, live, running, progress,
-      runLead, runMany, runAll, cancelRun, redraft, setRules, updateDraft, importLeads, resetAll,
+      leads, results, rules, live, running, progress, selectedId, select: setPicked, probe,
+      enrichLead, undoLead, runMany, runAll, cancelRun, redraft, setRules, updateDraft, importLeads, resetAll,
     }),
     [
-      leads, results, rules, live, running, progress,
-      runLead, runMany, runAll, cancelRun, redraft, setRules, updateDraft, importLeads, resetAll,
+      leads, results, rules, live, running, progress, selectedId, probe,
+      enrichLead, undoLead, runMany, runAll, cancelRun, redraft, setRules, updateDraft, importLeads, resetAll,
     ]
   );
 

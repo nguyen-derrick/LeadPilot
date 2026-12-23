@@ -1,13 +1,27 @@
 import { SEED_LEADS } from "./leads";
 import { mockDraft, mockEnrich, mockScore } from "./mock";
 import { routeLead } from "./rules";
-import type { Lead, LeadResult, RouteTarget, RoutingRules, StageId, Tone } from "./types";
+import type { Enrichment, Lead, LeadResult, RouteTarget, RoutingRules, Score, ScoreFactor, StageId, Tone } from "./types";
 
 const ALL_DONE: LeadResult["statuses"] = { enrich: "done", score: "done", route: "done", draft: "done" };
+
+/** What was read from the message, without the added details. */
+export function messageOnly({ details: _, ...read }: Enrichment): Enrichment {
+  return read;
+}
+
+/** A lead before it is enriched: scored on its message alone. */
+export function firstLook(lead: Lead, rules: RoutingRules, tone: Tone): LeadResult {
+  return finish(lead, messageOnly(mockEnrich(lead)), rules, tone);
+}
 
 /** Every step for one lead with the fixed stand-in logic. No network, no wait. */
 export function processLead(lead: Lead, rules: RoutingRules, tone: Tone): LeadResult {
   const enrichment = mockEnrich(lead);
+  return { ...finish(lead, enrichment, rules, tone), before: mockScore(lead, messageOnly(enrichment)) };
+}
+
+function finish(lead: Lead, enrichment: Enrichment, rules: RoutingRules, tone: Tone): LeadResult {
   const score = mockScore(lead, enrichment);
   const route = routeLead(lead, score, rules);
   return {
@@ -19,9 +33,9 @@ export function processLead(lead: Lead, rules: RoutingRules, tone: Tone): LeadRe
   };
 }
 
-/** The sample leads, already processed, so the first screen is never empty. */
+/** The sample leads after a first look, so the page is never empty and there is still something to enrich. */
 export function processSamples(rules: RoutingRules, tone: Tone): Record<string, LeadResult> {
-  return Object.fromEntries(SEED_LEADS.map((lead) => [lead.id, processLead(lead, rules, tone)]));
+  return Object.fromEntries(SEED_LEADS.map((lead) => [lead.id, firstLook(lead, rules, tone)]));
 }
 
 export function isFinished(result: LeadResult | undefined): boolean {
@@ -78,6 +92,12 @@ export function countRoutes(leads: Lead[], results: Record<string, LeadResult>):
     if (target) counts[target] += 1;
   }
   return counts;
+}
+
+/** The reasons an enriched score has that the first look did not. */
+export function newReasons(before: Score, after: Score): ScoreFactor[] {
+  const had = new Set(before.factors?.map((f) => f.label));
+  return (after.factors ?? []).filter((f) => !had.has(f.label));
 }
 
 /** Splits a message around the phrases that shaped its score, for highlighting. */

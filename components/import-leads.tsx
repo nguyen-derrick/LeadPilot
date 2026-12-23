@@ -6,9 +6,9 @@ import { parseLeadsCsv } from "@/lib/csv";
 import { usePilot } from "@/lib/store";
 
 /** Laid out like a Clay table export, so the example is also a test of it. */
-const SAMPLE = `First Name,Last Name,Job Title,Company Name,Employee Count,Work Email,Notes
-Dana,Reyes,VP Product,Copperline,340,dana@example.com,"Replacing our reporting tool this quarter, budget approved. Can we get a demo?"
-Sam,Otieno,Student,None,1,sam@example.com,Doing coursework on analytics`;
+const SAMPLE = `First Name,Last Name,Job Title,Company Name,Employee Count,Work Email,Latest Funding,Technologies,Notes
+Dana,Reyes,VP Product,Copperline,340,dana@example.com,Series B,Mixpanel,"Replacing our reporting tool this quarter. Can we get a demo?"
+Sam,Otieno,Student,None,,sam@example.com,,,Doing coursework on analytics`;
 
 export function ImportLeadsDialog({ open, onClose, onImported }: {
   open: boolean;
@@ -57,8 +57,8 @@ export function ImportLeadsDialog({ open, onClose, onImported }: {
         <button type="button" onClick={onClose} aria-label="Close" className="s-theme flex-none"><X size={18} /></button>
       </div>
       <p className="mt-1 text-ink-dim">
-        Export a table from Clay, or any spreadsheet, as a CSV file. Columns such as name, email, company, job title and
-        notes are matched for you.
+        Export a table from Clay, or any spreadsheet, as a CSV file. Columns such as job title, funding and tools are
+        matched for you, and anything missing is left empty.
       </p>
 
       <div className="mt-4 flex flex-wrap gap-2">
@@ -93,7 +93,7 @@ export function ImportLeadsDialog({ open, onClose, onImported }: {
 
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         <span className="s-sub mr-auto">{live ? "Leads are sent to Claude to be scored." : "Nothing is saved on a server."}</span>
-        <button type="button" onClick={load} disabled={!text.trim()} className="s-btn s-btn-main">Import and Score</button>
+        <button type="button" onClick={load} disabled={!text.trim()} className="s-btn s-btn-main">Import and Enrich</button>
       </div>
     </dialog>
   );

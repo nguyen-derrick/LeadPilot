@@ -1,26 +1,31 @@
 # LeadPilot
 
-AI pipeline that scores each new sales lead and drafts the first email. Clear rules, not AI, choose who follows up, so each handoff can be explained.
+AI workflow that enriches each new sales lead, scores it, and drafts the first email. Clear rules, not AI, choose who follows up, so each handoff can be explained.
 
 Built by [Derrick Nguyen](https://derricknguyen.vercel.app/).
 
 ## What You See
 
-- **Leads.** The best lead is on top, with a score out of 100, the reasons behind it, who follows up and by when, and an email ready to send. Every other lead is ranked below, with filters, search and CSV export.
-- **Lead page.** The original message with key phrases highlighted, the full reasoning, and an editor for the first email and two follow-ups.
+- **Leads.** The best lead is on top. Press **Enrich This Lead** and the added details fill in one by one, each with its source, then the score moves up or down with the reasons. Every other lead is ranked below, with filters, search and CSV export.
+- **The workflow.** Six steps: Import, Enrich, Score, Assign, Write, Check. Tap one to see what goes in, the prompt or rule, and what comes out for the lead on screen.
+- **Lead page.** The same workflow for one lead, plus an editor for the first email and two follow-ups.
 - **Rules.** The cutoffs that decide who follows up. Move one to see which leads would change hands.
-- **Prompts.** The exact instructions Claude gets at each step, and why they are written that way.
+- **Prompts.** The full prompt for each AI step, filled in for any lead, with notes on the choices behind it.
 
-All 24 leads are sample data for a made-up company.
+All 24 leads, and the details added to them, are sample data. Nothing is looked up on the web.
 
 ## How It Works
 
 | Step | Done by | What it does |
 |---|---|---|
-| Read | AI | Works out the industry, role level, need and key phrases |
+| Import | Rules | Matches the columns of a form, a spreadsheet or a Clay table |
+| Enrich | AI and lookups | AI reads the industry, role level, need and key phrases. Lookups add email type, funding, tools and buying signals |
 | Score | AI | Gives a score from 0 to 100, with reasons |
 | Assign | Rules | Picks who follows up and how soon |
 | Write | AI | Drafts the first email and two follow-ups |
+| Check | Rules | Runs six checks on the email |
+
+Every lead starts with a first look, scored on its message alone. Enriching adds who they are, and the same scoring runs again. A detail that is not found never lowers a score.
 
 The default rules:
 
@@ -36,6 +41,8 @@ Each first email goes through six fixed checks: length, a mention of the lead's 
 ## Import Leads From Clay
 
 Export a Clay table as CSV, choose **Import Leads**, then pick the file or paste its contents. Columns such as First Name, Job Title, Company Name, Employee Count, Work Email and Notes are matched automatically, in any order. Any other spreadsheet saved as CSV works too.
+
+Columns Clay has already filled in, such as Latest Funding, Industry and Technologies, are used as they are. For everything else, an imported lead only gets what can be worked out from its own row: work or personal email, role level, and signals in the message. The rest says Not Found.
 
 ## Run It
 
@@ -68,6 +75,8 @@ npm run build
 | Path | What it holds |
 |---|---|
 | `lib/pipeline.ts` | Ranking, and the sample leads processed ahead of time |
+| `lib/details.ts` | The added details, and where each one is looked up |
+| `lib/workflow.ts` | The six steps |
 | `lib/rules.ts` | Who follows up |
 | `lib/prompts.ts` | The prompts and answer formats |
 | `lib/quality.ts` | The email checks |
@@ -78,4 +87,4 @@ npm run build
 
 Results and imported leads are saved in the browser tab. Rules, tone and theme are remembered between visits. Nothing is saved on a server.
 
-Built with the Claude API, Next.js, TypeScript and Tailwind CSS.
+Built with the Claude API, Next.js, React, TypeScript and Tailwind CSS.

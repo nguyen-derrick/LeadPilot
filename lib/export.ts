@@ -1,5 +1,5 @@
 import { checkEmail } from "./quality";
-import type { Lead, LeadResult } from "./types";
+import type { DetailField, Lead, LeadResult } from "./types";
 
 const COLUMNS = [
   "id",
@@ -21,6 +21,10 @@ const COLUMNS = [
   "email_subject",
   "email_body",
   "email_quality",
+  "first_look_score",
+  "funding",
+  "tools",
+  "buying_signal",
 ] as const;
 
 function cell(value: unknown): string {
@@ -38,6 +42,7 @@ export function resultsToCsv(
 
   for (const lead of leads) {
     const r = results[lead.id];
+    const added = (field: DetailField) => r?.enrichment?.details?.find((d) => d.field === field)?.value;
     const quality =
       r?.draft !== undefined
         ? checkEmail({ subject: r.draft.subject, body: r.draft.body }, lead).score
@@ -50,7 +55,7 @@ export function resultsToCsv(
         lead.email,
         lead.company,
         lead.title,
-        lead.companySize,
+        lead.sizeUnknown ? "" : lead.companySize,
         lead.source,
         r?.enrichment?.industry,
         r?.enrichment?.seniority,
@@ -64,6 +69,10 @@ export function resultsToCsv(
         r?.draft?.subject,
         r?.draft?.body,
         quality,
+        r?.before?.score,
+        added("funding"),
+        added("tools"),
+        added("signal"),
       ]
         .map(cell)
         .join(",")

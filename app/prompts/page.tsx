@@ -1,63 +1,49 @@
 "use client";
 
 import { useState } from "react";
-import { CopyButton } from "@/components/copy-button";
-import { Fork, Sparkle } from "@/components/icons";
+import { AiStep } from "@/components/ai-step";
+import { rankLeads } from "@/lib/pipeline";
 import { PROMPT_NOTES } from "@/lib/prompts";
+import { usePilot } from "@/lib/store";
+import { emptyResult, type StageId } from "@/lib/types";
+
+const PROMPTS = PROMPT_NOTES.filter((n) => n.kind === "llm");
 
 export default function PromptsPage() {
-  const [active, setActive] = useState(PROMPT_NOTES[0].stage);
-  const note = PROMPT_NOTES.find((n) => n.stage === active) ?? PROMPT_NOTES[0];
-  const ai = note.kind === "llm";
+  const { leads, results, selectedId, select } = usePilot();
+  const [stage, setStage] = useState<StageId>("enrich");
+  const note = PROMPTS.find((n) => n.stage === stage)!;
+  const ranked = rankLeads(leads, results);
+  const { lead, result = emptyResult() } = ranked.find((r) => r.lead.id === selectedId) ?? ranked[0];
 
   return (
     <div className="pb-8 pt-7">
       <h1 className="lp-h1">What the AI Is Told to Do</h1>
-      <p className="mt-2 max-w-[62ch] text-[16px] text-ink-dim">
-        The exact instructions Claude gets at each step, and the thinking behind them. Choosing who follows up is a rule,
-        so it has no prompt.
+      <p className="mt-2 text-[16px] text-ink-dim">
+        The full prompt for each AI step, filled in for one lead. Pick a choice to see the words behind it.
       </p>
 
-      <div className="lp-tabs mt-5" role="group" aria-label="Pipeline Step">
-        {PROMPT_NOTES.map((n) => (
-          <button key={n.stage} type="button" onClick={() => setActive(n.stage)} aria-pressed={active === n.stage}>
-            {n.title}
-          </button>
-        ))}
+      <div className="mt-5 flex flex-wrap gap-2">
+        <div className="lp-tabs w-full sm:w-auto" role="group" aria-label="AI Step">
+          {PROMPTS.map((n) => (
+            <button key={n.stage} type="button" onClick={() => setStage(n.stage)} aria-pressed={stage === n.stage} className="sm:!px-6">{n.title}</button>
+          ))}
+        </div>
+        <select aria-label="Lead" className="lp-input lp-select" style={{ flex: "1 1 260px", maxWidth: 380 }} value={lead.id} onChange={(e) => select(e.target.value)}>
+          {ranked.map((r) => <option key={r.lead.id} value={r.lead.id}>{r.lead.name}, {r.lead.title || r.lead.company}</option>)}
+        </select>
       </div>
 
-      <div className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
-        <section className="s-card">
-          <h2 className="flex items-center gap-2">
-            <span className={ai ? "text-brand" : ""}>{ai ? <Sparkle size={20} /> : <Fork size={20} />}</span>
-            {note.title}
-          </h2>
-          <p className="mt-2">{note.summary}</p>
-          <h3 className="lp-label mt-4">Why It Works This Way</h3>
-          <ul className="mt-2 grid gap-2.5 pl-4 marker:text-brand" style={{ listStyle: "disc" }}>
-            {note.decisions.map((d) => <li key={d} className="text-ink-dim">{d}</li>)}
-          </ul>
-        </section>
-
-        <section className="s-card">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="s-h2">{ai ? "The Prompt" : "The Default Rules"}</h2>
-            <CopyButton key={note.stage} label="Copy" text={note.system} />
-          </div>
-          <pre tabIndex={0} className="mt-3 max-h-[560px] overflow-auto whitespace-pre-wrap rounded-xl bg-well p-4 font-mono text-[14px] leading-relaxed">
-            {note.system}
-          </pre>
-          {note.schema != null && (
-            <details className="mt-3">
-              <summary className="lp-link min-h-10 py-2">Show the Answer Format</summary>
-              <p className="s-sub">Claude has to reply in this shape. Anything else is rejected before it reaches the page.</p>
-              <pre tabIndex={0} className="mt-2 max-h-[420px] overflow-auto rounded-xl bg-well p-4 font-mono text-[13px] leading-relaxed">
-                {JSON.stringify(note.schema, null, 2)}
-              </pre>
-            </details>
-          )}
-        </section>
-      </div>
+      <section className="s-card mt-4">
+        <h2>{note.title}</h2>
+        <p className="mb-4 mt-1 text-ink-dim">{note.summary}</p>
+        <AiStep key={stage} stage={stage as Exclude<StageId, "route">} lead={lead} result={result} tall />
+        <details className="mt-3">
+          <summary className="lp-link min-h-10 py-2">Show the Answer Format</summary>
+          <p className="s-sub">Claude has to reply in this shape. Anything else is rejected before it reaches the page.</p>
+          <pre tabIndex={0} className="lp-json mt-2">{JSON.stringify(note.schema, null, 2)}</pre>
+        </details>
+      </section>
     </div>
   );
 }

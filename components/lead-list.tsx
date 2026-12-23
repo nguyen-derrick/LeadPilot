@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { ArrowCounterClockwise, CaretRight, CheckSquare, DownloadSimple, MagnifyingGlass, Play } from "@phosphor-icons/react";
-import { describe, peopleCount, RoutePill, ScoreRing } from "./lead-parts";
+import { Change, describe, RoutePill, ScoreRing } from "./lead-parts";
+import { peopleCount } from "@/lib/details";
 import { downloadCsv, resultsToCsv } from "@/lib/export";
 import { SEED_LEADS } from "@/lib/leads";
 import { countRoutes, type RankedLead } from "@/lib/pipeline";
@@ -14,12 +15,13 @@ export type View = RouteTarget | "all" | "imported";
 type Sort = "score" | "size" | "company" | "received";
 
 const SAMPLE_IDS = new Set(SEED_LEADS.map((l) => l.id));
-const FIRST_ROWS = 5;
+/** Enough to show there are more. The search and export tools open with the full list. */
+const FIRST_ROWS = 3;
 
-export function LeadList({ ranked, bestId, view, setView }: {
+export function LeadList({ ranked, currentId, view, setView }: {
   ranked: RankedLead[];
   /** Shown above the list, so the plain view leaves it out. */
-  bestId?: string;
+  currentId?: string;
   view: View;
   setView: (v: View) => void;
 }) {
@@ -48,8 +50,10 @@ export function LeadList({ ranked, bestId, view, setView }: {
   }, [ranked, leads, query, view, source, sort]);
 
   const plain = view === "all" && source === "all" && !query.trim();
-  const rows = plain && sort === "score" && !picking ? matches.filter((m) => m.lead.id !== bestId) : matches;
+  const rows = plain && sort === "score" && !picking ? matches.filter((m) => m.lead.id !== currentId) : matches;
   const visible = open ? rows : rows.slice(0, FIRST_ROWS);
+
+  const tools = open || picking || !plain;
 
   const clear = () => {
     setQuery("");
@@ -78,10 +82,10 @@ export function LeadList({ ranked, bestId, view, setView }: {
   ];
 
   return (
-    <section className="mt-7 md:mt-9" aria-labelledby="ranked">
+    <section className="mt-7" aria-labelledby="ranked">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
-        <h2 id="ranked" className="s-h2">{plain ? "Next Best Leads" : `${matches.length} Matching ${matches.length === 1 ? "Lead" : "Leads"}`}</h2>
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by Who Follows Up">
+        <h2 id="ranked" className="s-h2">{plain ? "More Leads" : `${matches.length} Matching ${matches.length === 1 ? "Lead" : "Leads"}`}</h2>
+        <div className={`flex-wrap gap-1.5 ${tools ? "flex" : "hidden md:flex"}`} role="group" aria-label="Filter by Who Follows Up">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -98,7 +102,7 @@ export function LeadList({ ranked, bestId, view, setView }: {
         </div>
       </div>
 
-      <div className="mt-2.5 flex flex-wrap gap-2">
+      {tools && <div className="mt-2.5 flex flex-wrap gap-2">
         <div className="relative w-full lg:w-auto lg:flex-1">
           <MagnifyingGlass size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-faint" aria-hidden="true" />
           <input
@@ -126,7 +130,7 @@ export function LeadList({ ranked, bestId, view, setView }: {
         <button type="button" className="s-btn lp-tool" onClick={() => { resetAll(); stopPicking(); clear(); }}>
           <ArrowCounterClockwise size={16} aria-hidden="true" /> Reset
         </button>
-      </div>
+      </div>}
 
       {picking && (
         <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-edge bg-brand-soft px-3.5 py-2">
@@ -158,7 +162,7 @@ export function LeadList({ ranked, bestId, view, setView }: {
             type="button" onClick={() => setOpen(!open)} aria-expanded={open}
             className="min-h-12 w-full border-t border-edge font-semibold text-brand hover:bg-brand-soft"
           >
-            {open ? "Show Fewer Leads" : `Show ${rows.length - FIRST_ROWS} More Leads`}
+            {open ? "Show Fewer Leads" : `Search, Export and See All ${leads.length}`}
           </button>
         )}
       </div>
@@ -178,14 +182,14 @@ function Row({ row: { lead, result, rank }, picking, picked, onPick }: {
       </span>
       <span data-area="ring"><ScoreRing score={result?.score?.score} /></span>
       <span data-area="who" className="min-w-0">
-        <span className="block truncate font-semibold">{lead.name}</span>
+        <span className="flex items-center gap-2"><span className="truncate font-semibold">{lead.name}</span><Change before={result?.before} after={result?.score} /></span>
         <span className="block text-[14px] leading-snug text-ink-dim">{describe(lead)}</span>
       </span>
       <span data-area="why" className="text-[14px] leading-snug text-ink-dim">
         {busy ? <span className="font-medium text-brand">Working on it…</span>
           : result?.error ? <span className="text-bad">{result.error}</span>
           : result?.score ? result.score.rationale
-          : `Waiting to be scored. ${peopleCount(lead.companySize)}.`}
+          : `Waiting to be scored. ${peopleCount(lead)}.`}
       </span>
       <span data-area="owner" className="text-[14px]">
         {route && (

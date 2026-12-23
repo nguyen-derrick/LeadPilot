@@ -1,5 +1,7 @@
+import { findDetails, isRivalTool, readIndustry } from "./details";
 import { countWords, evidenceOverlap, WORD_LIMIT } from "./quality";
 import type {
+  DetailField,
   Draft,
   Enrichment,
   FollowUp,
@@ -31,27 +33,6 @@ function hash(s: string): number {
 // ---------------------------------------------------------------------------
 // Enrich
 // ---------------------------------------------------------------------------
-
-const INDUSTRY_HINTS: [RegExp, string][] = [
-  [/bank|banque|fintech|insur|capital|\bpay\b|lending/i, "Financial services"],
-  [/health|medical|\bmd\b|clinic|patient|telehealth|care\b/i, "Healthcare"],
-  [/game|studio|entertainment|arcade/i, "Gaming"],
-  [/freight|logisti|delivery|shipping|supply|fleet/i, "Logistics"],
-  [/energy|solar|wind|grid|nordvind/i, "Energy"],
-  [/travel|hotel|booking|fernwood/i, "Travel"],
-  [/shop|cart|commerce|retail|craft|thimble/i, "E-commerce"],
-  [/\.edu|university|school|college|dissertation/i, "Education"],
-  [/analytics|data|software|tech|dev|app\b|saas|cloud|pilot|stack|perch/i, "Software"],
-  [/media|agency|marketing/i, "Media & agencies"],
-];
-
-function inferIndustry(lead: Lead): string {
-  const haystack = `${lead.company} ${lead.email} ${lead.title} ${lead.message}`;
-  for (const [pattern, industry] of INDUSTRY_HINTS) {
-    if (pattern.test(haystack)) return industry;
-  }
-  return "Unknown";
-}
 
 function inferSeniority(title: string): Enrichment["seniority"] {
   const t = title.toLowerCase();
@@ -95,6 +76,7 @@ function extractSignals(lead: Lead): string[] {
   const patterns = [
     /\bbudget (?:approved|set aside|signed off)/i,
     /\b(?:contract up in \w+|decision by [^,.!?]+|this quarter|this week|by (?:the )?end of \w+|by q[1-4])\b/i,
+    /\bprocurement window[^,.!?]+/i,
     /~?\d[\d.,]*\s?[mkb]?\s*(?:events|mau|users|sessions)\b(?:\s?\/\s?mo(?:nth)?\b| monthly\b)?/i,
     /\b(?:replacing|consolidating|migrating from)(?:\s+[\w-]+){1,3}/i,
     /\b(?:amplitude|mixpanel|heap|posthog|ga4|google analytics|looker|tableau|homegrown)\b/i,
@@ -108,12 +90,13 @@ function extractSignals(lead: Lead): string[] {
 }
 
 export function mockEnrich(lead: Lead): Enrichment {
-  return {
-    industry: inferIndustry(lead),
+  const read = {
+    industry: readIndustry(lead).industry,
     seniority: inferSeniority(lead.title),
     useCase: inferUseCase(lead),
     signals: extractSignals(lead),
   };
+  return { ...read, details: findDetails(lead, read) };
 }
 
 // ---------------------------------------------------------------------------
@@ -146,6 +129,11 @@ function disqualify(lead: Lead, enrichment: Enrichment): Score | null {
   return null;
 }
 
+/**
+ * Without added details, the score comes from the message alone. Once the lead
+ * is enriched, who they are counts too. A detail that was not found adds and
+ * takes away nothing.
+ */
 export function mockScore(lead: Lead, enrichment: Enrichment): Score {
   const out = disqualify(lead, enrichment);
   if (out) return out;
@@ -154,9 +142,9 @@ export function mockScore(lead: Lead, enrichment: Enrichment): Score {
   const factors: ScoreFactor[] = [];
   let raw = 42;
   /** Adds points, and records the reason when it is worth showing. */
-  const add = (points: number, label?: string) => {
+  const add = (points: number, label?: string, field?: DetailField) => {
     raw += points;
-    if (label) factors.push({ label, effect: points > 0 ? "up" : "down" });
+    if (label) factors.push({ label, effect: points > 0 ? "up" : "down", ...(field && { field }) });
   };
 
   // What they said
@@ -171,29 +159,49 @@ export function mockScore(lead: Lead, enrichment: Enrichment): Score {
   if (/next year|not ready|nothing urgent|newsletter|keep me|someday/.test(m)) add(-18, "Says there is no rush");
   if (/\blost\b|confusing|not sure|don'?t fully know|flying blind/.test(m)) add(-5, "Not sure what they need yet");
 
-  // Who they are
-  if (enrichment.seniority === "c-level" || enrichment.seniority === "vp") add(8, "Senior decision maker");
-  if (lead.companySize >= 200) add(10, "Larger company");
-  else if (lead.companySize >= 20) add(5);
-  else add(-8, "Very small team");
   if (lead.source === "demo request") add(8);
   if (lead.source === "pricing page") add(5);
   if (lead.source === "ebook download") add(-4);
+
+  // Who they are, from the added details
+  if (enrichment.details) {
+    const found = (field: DetailField) => enrichment.details!.find((d) => d.field === field)?.value ?? "";
+    if (enrichment.seniority === "c-level" || enrichment.seniority === "vp") add(8, "Senior decision maker", "seniority");
+    if (!lead.sizeUnknown) {
+      if (lead.companySize >= 200) add(10, "Larger company", "size");
+      else if (lead.companySize >= 20) add(5);
+      else add(-8, "Very small team", "size");
+    }
+    const funding = found("funding");
+    if (/self-funded|bootstrapped/i.test(funding)) add(-3, "No outside funding", "funding");
+    else if (/series|seed|raised|[$€£]/i.test(funding)) add(8, "Has raised funding", "funding");
+    else if (/public|listed|\bipo\b/i.test(funding)) add(5, "Public company", "funding");
+    if (isRivalTool(found("tools")) && !factors.some((f) => f.label === "Has a tool to replace"))
+      add(8, "Uses a similar tool today", "tools");
+    if (/^personal/i.test(found("email"))) add(-4, "Personal email address", "email");
+    // Signals from the message are already counted above.
+    const signal = enrichment.details.find((d) => d.field === "signal");
+    if (signal?.value && signal.source !== "Message") {
+      if (/on hold|cutting|layoff/i.test(signal.value)) add(-12, "Hiring is on hold", "signal");
+      else if (/hiring/i.test(signal.value)) add(8, "Hiring for this team", "signal");
+      else add(8, "New sign of interest", "signal");
+    }
+  }
 
   // A few points of fixed variation per lead, so ties are rare.
   raw += (hash(lead.id + lead.email) % 7) - 3;
 
   // Several strong leads pass 100 points. Easing the top end keeps them in
   // order instead of flattening them all to the same capped score.
-  const eased = raw > 80 ? 80 + (raw - 80) * 0.42 : raw;
-  const score = Math.max(2, Math.min(97, Math.round(eased)));
+  const eased = raw > 80 ? 80 + (raw - 80) * 0.3 : raw;
+  const score = Math.max(2, Math.min(98, Math.round(eased)));
   const intent: IntentLevel = score >= 70 ? "high" : score >= 40 ? "medium" : "low";
 
   const said = (label: string) => factors.some((f) => f.label === label);
   let missing = "A deadline, or the name of who holds the budget.";
   if (said("Budget is set") || said("Has a deadline"))
     missing = "Who signs off, and how much data they track each month.";
-  else if (lead.companySize < 20) missing = "A sign the team is large enough to need this.";
+  else if (!lead.sizeUnknown && lead.companySize < 20) missing = "A sign the team is large enough to need this.";
   else if (!said("Asked for a call or demo") && lead.source !== "demo request")
     missing = "Whether they want to talk to someone.";
 
@@ -354,7 +362,7 @@ function archetypeOf(lead: Lead, hooks: Hooks): Archetype {
   if (hooks.incumbent || /replace|consolidat|migrat|homegrown|in-house/.test(m)) return "migration";
   if (/demo|walkthrough|see it|show us/.test(m)) return "demo";
   if (hooks.feature) return "product";
-  if (lead.companySize <= 10) return "smallteam";
+  if (!lead.sizeUnknown && lead.companySize <= 10) return "smallteam";
   return "vague";
 }
 

@@ -5,7 +5,7 @@ import { Check, EnvelopeSimple, Warning } from "@phosphor-icons/react";
 import { CopyButton } from "./copy-button";
 import { Sparkle } from "./icons";
 import { ToneTabs } from "./tone-tabs";
-import { checkEmail, WORD_LIMIT } from "@/lib/quality";
+import { checkEmail, WORD_LIMIT, type QualityReport } from "@/lib/quality";
 import { usePilot } from "@/lib/store";
 import type { Draft, Lead } from "@/lib/types";
 
@@ -72,17 +72,24 @@ export function EmailComposer({ lead, draft, busy, writing }: {
 
       <div className="mt-4 rounded-xl border border-edge bg-panel px-4 py-3">
         <h3 className="font-semibold">{report.passed} of {report.total} Checks Passed</h3>
-        <ul className="mt-2 grid gap-x-5 gap-y-2 sm:grid-cols-2">
-          {report.checks.map((c) => (
-            <li key={c.id} className="flex items-start gap-2 text-[14px] leading-snug">
-              {c.level === "pass"
-                ? <Check size={16} weight="bold" className="mt-px flex-none text-good" aria-label="Passed" />
-                : <Warning size={16} weight="bold" className={`mt-px flex-none ${c.level === "warn" ? "text-warn" : "text-bad"}`} aria-label="Needs a look" />}
-              <span>{c.label}<span className="block text-ink-dim">{c.detail}</span></span>
-            </li>
-          ))}
-        </ul>
+        <div className="mt-2"><Checks report={report} /></div>
       </div>
     </section>
+  );
+}
+
+/** Each fixed check, with what it found in this email. */
+export function Checks({ report }: { report: QualityReport }) {
+  return (
+    <ul className="grid gap-x-5 gap-y-2 sm:grid-cols-2">
+      {report.checks.map((c) => (
+        <li key={c.id} className="flex items-start gap-2 text-[14px] leading-snug">
+          {c.level === "pass"
+            ? <Check size={16} weight="bold" className="mt-px flex-none text-good" aria-label="Passed" />
+            : <Warning size={16} weight="bold" className={`mt-px flex-none ${c.level === "warn" ? "text-warn" : "text-bad"}`} aria-label="Needs a look" />}
+          <span>{c.label}<span className="block text-ink-dim">{c.detail}</span></span>
+        </li>
+      ))}
+    </ul>
   );
 }

@@ -69,7 +69,7 @@ function records(csv: string): string[] {
   return out;
 }
 
-const HEADER_COUNT = 19;
+const HEADER_COUNT = 23;
 
 describe("resultsToCsv", () => {
   it("writes a header and one record per lead", () => {
