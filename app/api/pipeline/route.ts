@@ -14,6 +14,7 @@ import { mockDraft, mockEnrich, mockLatency, mockScore } from "@/lib/mock";
 import { routeLead } from "@/lib/rules";
 import {
   DEFAULT_RULES,
+  TONES,
   type Enrichment,
   type Lead,
   type RouteDecision,
@@ -49,7 +50,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const { stage, lead, enrichment, score, rules, tone = "direct" } = body;
+  const { stage, lead, enrichment, score, rules } = body;
+  const tone = TONES.some((t) => t.id === body.tone) ? body.tone! : "direct";
 
   if (!stage || !lead) {
     return NextResponse.json(
@@ -81,7 +83,7 @@ export async function POST(req: Request) {
       ? routeLead(lead, score, rules ?? DEFAULT_RULES)
       : undefined;
 
-  // Demo mode: deterministic mocks with realistic latency.
+  // No key: fixed logic stands in for the model.
   if (!process.env.ANTHROPIC_API_KEY) {
     await sleep(mockLatency(stage));
     const result =

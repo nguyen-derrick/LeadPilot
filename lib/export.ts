@@ -29,7 +29,7 @@ function cell(value: unknown): string {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-/** Export the processed queue the way a rev-ops team would actually want it. */
+/** One row per lead, with the score, the reason, the owner and the email. */
 export function resultsToCsv(
   leads: Lead[],
   results: Record<string, LeadResult>
@@ -59,7 +59,7 @@ export function resultsToCsv(
         r?.score?.intent,
         r?.score?.rationale,
         r?.route?.target,
-        r?.route?.owner,
+        r?.route?.target === "No action" ? "" : r?.route?.owner,
         r?.route?.slaHours ?? "",
         r?.draft?.subject,
         r?.draft?.body,

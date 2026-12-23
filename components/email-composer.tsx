@@ -1,192 +1,88 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Check, Copy, EnvelopeSimple } from "@phosphor-icons/react";
-import { CheckGlyph } from "./chips";
+import { useState } from "react";
+import { Check, EnvelopeSimple, Warning } from "@phosphor-icons/react";
+import { CopyButton } from "./copy-button";
+import { Sparkle } from "./icons";
+import { ToneTabs } from "./tone-tabs";
 import { checkEmail, WORD_LIMIT } from "@/lib/quality";
 import { usePilot } from "@/lib/store";
 import type { Draft, Lead } from "@/lib/types";
 
-type TabId = "first" | "f0" | "f1";
-
-/**
- * The composer shows the draft and its audit side by side. The checks run on
- * every keystroke against the hand-edited text too, so the rep's own edits
- * are held to the same bar as the model's output.
- */
-export function EmailComposer({
-  lead,
-  draft,
-  onRerun,
-  rerunning,
-}: {
-  lead: Lead;
-  draft: Draft;
-  onRerun: () => void;
-  rerunning: boolean;
+/** The first email and its two follow-ups, all editable, checked as you type. */
+export function EmailComposer({ lead, draft, busy, writing }: {
+  lead: Lead; draft: Draft; busy: boolean; writing: boolean;
 }) {
   const { updateDraft } = usePilot();
-  const [tab, setTab] = useState<TabId>("first");
-  const [copied, setCopied] = useState(false);
+  /** 0 is the first email. 1 and 2 are the follow-ups. */
+  const [tab, setTab] = useState(0);
+  const followUp = tab > 0 ? draft.followUps[tab - 1] : undefined;
+  const { subject, body } = followUp ?? draft;
+  const report = checkEmail({ subject, body }, lead, tab > 0);
 
-  const active = useMemo(() => {
-    if (tab === "first") return { subject: draft.subject, body: draft.body };
-    const idx = tab === "f0" ? 0 : 1;
-    const f = draft.followUps[idx];
-    return f ? { subject: f.subject, body: f.body } : { subject: "", body: "" };
-  }, [tab, draft]);
-
-  const report = useMemo(() => checkEmail(active, lead), [active, lead]);
-
-  const setActive = (patch: { subject?: string; body?: string }) => {
-    if (tab === "first") {
-      updateDraft(lead.id, patch);
-      return;
-    }
-    const idx = tab === "f0" ? 0 : 1;
-    const followUps = draft.followUps.map((f, i) =>
-      i === idx ? { ...f, ...patch } : f
+  const edit = (change: { subject?: string; body?: string }) =>
+    updateDraft(
+      lead.id,
+      followUp ? { followUps: draft.followUps.map((f) => (f === followUp ? { ...f, ...change } : f)) } : change
     );
-    updateDraft(lead.id, { followUps });
-  };
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(
-        `Subject: ${active.subject}\n\n${active.body}`
-      );
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      /* clipboard blocked; the text is selectable in the textarea */
-    }
-  };
-
-  const mailto = `mailto:${encodeURIComponent(lead.email)}?subject=${encodeURIComponent(
-    active.subject
-  )}&body=${encodeURIComponent(active.body)}`;
-
-  const activeFollowUp =
-    tab === "f0" ? draft.followUps[0] : tab === "f1" ? draft.followUps[1] : null;
-
-  const tabs: { id: TabId; label: string }[] = [
-    { id: "first", label: "First touch" },
-    { id: "f0", label: `Day ${draft.followUps[0]?.day ?? 3}` },
-    { id: "f1", label: `Day ${draft.followUps[1]?.day ?? 8}` },
-  ];
-
-  const barTone =
-    report.score >= 85 ? "bg-ok" : report.score >= 60 ? "bg-warn" : "bg-bad";
+  const mailto = `mailto:${encodeURIComponent(lead.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 
   return (
-    <div className="card overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-edge bg-panel-2 px-4 py-2.5">
-        <div className="flex items-center gap-0.5 rounded-lg border border-edge bg-panel p-0.5">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              aria-pressed={tab === t.id}
-              className={`rounded-[6px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                tab === t.id ? "bg-canvas-2 text-ink" : "text-ink-dim hover:text-ink"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+    <section className="lp-email p-4 md:p-5" aria-label="Email Draft">
+      <span className="lp-badge" aria-hidden="true"><Sparkle size={25} twin /></span>
+      <h2 className="s-h2" style={{ color: "var(--brand)" }}>AI Email Draft</h2>
 
-        <div className="flex items-center gap-1.5">
-          <span className="chip border-edge bg-panel text-ink-dim">
-            {draft.tone}
-          </span>
-          <button onClick={copy} className="btn btn-ghost px-2 py-1 text-[11px]">
-            {copied ? <Check size={12} weight="bold" /> : <Copy size={12} />}
-            {copied ? "Copied" : "Copy"}
-          </button>
-          <a href={mailto} className="btn btn-ghost px-2 py-1 text-[11px]">
-            <EnvelopeSimple size={12} />
-            Open
-          </a>
-          <button
-            onClick={onRerun}
-            disabled={rerunning}
-            className="btn btn-ghost px-2 py-1 text-[11px]"
-          >
-            {rerunning ? "Rewriting…" : "Rewrite"}
-          </button>
-        </div>
+      <div className="lp-tabs mt-3" role="group" aria-label="Which Email">
+        {["First Email", ...draft.followUps.map((f) => `Day ${f.day}`)].map((label, i) => (
+          <button key={label} type="button" aria-pressed={tab === i} onClick={() => setTab(i)}>{label}</button>
+        ))}
       </div>
+      {followUp && <p className="s-sub mt-2">{followUp.angle}</p>}
 
-      {activeFollowUp && (
-        <p className="border-b border-edge bg-canvas-2/60 px-4 py-2 text-[11px] leading-relaxed text-ink-dim">
-          <span className="font-medium text-ink">Why this exists: </span>
-          {activeFollowUp.angle}
-        </p>
-      )}
-
-      <div className="space-y-3 p-4">
-        <label className="block">
-          <span className="text-[11px] font-medium text-ink-faint">Subject</span>
-          <input
-            value={active.subject}
-            onChange={(e) => setActive({ subject: e.target.value })}
-            className="input mt-1 font-medium"
-          />
+      <div className={writing ? "lp-busy" : ""} aria-busy={writing}>
+        <label className="mt-3 block">
+          <span className="lp-label">Subject</span>
+          <input value={subject} onChange={(e) => edit({ subject: e.target.value })} className="lp-input mt-1" />
         </label>
-
-        <label className="block">
-          <div className="flex items-baseline justify-between">
-            <span className="text-[11px] font-medium text-ink-faint">Body</span>
-            <span
-              className={`font-mono text-[10px] tabular-nums ${
-                report.wordCount > WORD_LIMIT ? "text-bad" : "text-ink-faint"
-              }`}
-            >
-              {report.wordCount}/{WORD_LIMIT} words
+        <label className="mt-3 block">
+          <span className="flex justify-between">
+            <span className="lp-label">Message</span>
+            <span className={`text-[14px] ${report.wordCount > WORD_LIMIT ? "text-bad" : "text-ink-dim"}`}>
+              {report.wordCount} of {WORD_LIMIT} words
             </span>
-          </div>
+          </span>
           <textarea
-            value={active.body}
-            onChange={(e) => setActive({ body: e.target.value })}
-            rows={11}
-            spellCheck
-            className="input mt-1 resize-y leading-relaxed"
+            value={body} onChange={(e) => edit({ body: e.target.value })} rows={11} spellCheck
+            className="lp-input lp-grow mt-1 resize-y leading-relaxed"
           />
         </label>
       </div>
 
-      {/* The audit. Visible by default: a check nobody sees changes nothing. */}
-      <div className="border-t border-edge bg-panel-2 px-4 py-3">
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-[11px] font-medium text-ink-dim">
-            Quality checks
-          </span>
-          <div className="flex items-center gap-2">
-            <span className="h-1.5 w-24 overflow-hidden rounded-full bg-canvas-2">
-              <span
-                className={`block h-full rounded-full transition-all duration-500 ${barTone}`}
-                style={{ width: `${report.score}%` }}
-              />
-            </span>
-            <span className="font-mono text-[11px] tabular-nums text-ink">
-              {report.passed}/{report.total}
-            </span>
-          </div>
+      <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
+        <div className="w-full sm:w-auto">
+          <p className="lp-label mb-1">Rewrite in Another Tone</p>
+          <ToneTabs leadId={lead.id} disabled={busy} />
         </div>
+        <div className="flex gap-2">
+          <CopyButton label="Copy Email" text={`Subject: ${subject}\n\n${body}`} />
+          <a href={mailto} className="s-btn lp-small"><EnvelopeSimple size={17} aria-hidden="true" /> Open in Mail</a>
+        </div>
+      </div>
 
-        <ul className="mt-2.5 grid gap-1.5 sm:grid-cols-2">
+      <div className="mt-4 rounded-xl border border-edge bg-panel px-4 py-3">
+        <h3 className="font-semibold">{report.passed} of {report.total} Checks Passed</h3>
+        <ul className="mt-2 grid gap-x-5 gap-y-2 sm:grid-cols-2">
           {report.checks.map((c) => (
-            <li key={c.id} className="flex items-start gap-2">
-              <CheckGlyph level={c.level} />
-              <span className="min-w-0 text-[11px] leading-snug">
-                <span className="text-ink">{c.label}</span>
-                <span className="text-ink-faint"> · {c.detail}</span>
-              </span>
+            <li key={c.id} className="flex items-start gap-2 text-[14px] leading-snug">
+              {c.level === "pass"
+                ? <Check size={16} weight="bold" className="mt-px flex-none text-good" aria-label="Passed" />
+                : <Warning size={16} weight="bold" className={`mt-px flex-none ${c.level === "warn" ? "text-warn" : "text-bad"}`} aria-label="Needs a look" />}
+              <span>{c.label}<span className="block text-ink-dim">{c.detail}</span></span>
             </li>
           ))}
         </ul>
       </div>
-    </div>
+    </section>
   );
 }

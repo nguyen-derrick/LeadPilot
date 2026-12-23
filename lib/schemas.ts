@@ -28,6 +28,9 @@ export const ScoreSchema = z.object({
   intent: z.enum(["high", "medium", "low"]),
   rationale: z.string(),
   missing: z.string(),
+  factors: z
+    .array(z.object({ label: z.string(), effect: z.enum(["up", "down"]) }))
+    .max(6),
 });
 
 export const DraftSchema = z.object({

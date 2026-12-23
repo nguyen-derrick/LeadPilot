@@ -1,9 +1,9 @@
-import { BANNED_PHRASES, WORD_LIMIT } from "./quality";
+import { BANNED_PHRASES, SUBJECT_WORD_LIMIT, WORD_LIMIT } from "./quality";
 import type { Enrichment, Lead, RouteDecision, Score, Tone } from "./types";
 
 /**
- * The prompts used in live mode, exported so the Prompts page can render them
- * verbatim. Every stage forces structured JSON against a schema.
+ * The prompts sent to Claude when a key is set. The Prompts page shows these
+ * same strings, so what a visitor reads is what runs.
  */
 
 export const VENDOR_CONTEXT = `You work inbound for Traceview, a product analytics platform: funnels, retention cohorts, session replay, mobile SDKs, and warehouse export. Customers are product, growth, and data teams at software companies, typically 20+ employees. Not a fit: agencies reselling analytics, students, job seekers, and anything unrelated to product analytics.`;
@@ -74,7 +74,7 @@ Rules that override the bands:
 - Company size is a fit input, not an intent input. A 12-person team with budget approved outranks a 5,000-person team browsing an ebook.
 - Do not reward politeness, length, or correct spelling. A typo-ridden message with a contract end date is a better lead than a polished one without.
 
-The rationale is read by the rep who has to act on it, so be concrete and honest: name the signal that drove the score. "missing" names the single piece of information that would most move this score, in a few words.`;
+The rationale is read by the rep who has to act on it, so be concrete: name the signal that drove the score. "missing" names the single piece of information that would most move this score, in a few words. "factors" lists up to six reasons, strongest first, each a label of two to six plain words with an effect of "up" or "down".`;
 
 export function scoreUserPrompt(lead: Lead, enrichment: Enrichment): string {
   return `Score this lead.\n\n${leadBlock(lead)}\n\nEnrichment: industry=${enrichment.industry}; seniority=${enrichment.seniority}; use case=${enrichment.useCase}; signals=${enrichment.signals.join(" | ") || "none"}`;
@@ -87,8 +87,21 @@ export const SCORE_SCHEMA = {
     intent: { type: "string", enum: ["high", "medium", "low"] },
     rationale: { type: "string" },
     missing: { type: "string" },
+    factors: {
+      type: "array",
+      maxItems: 6,
+      items: {
+        type: "object",
+        properties: {
+          label: { type: "string" },
+          effect: { type: "string", enum: ["up", "down"] },
+        },
+        required: ["label", "effect"],
+        additionalProperties: false,
+      },
+    },
   },
-  required: ["score", "intent", "rationale", "missing"],
+  required: ["score", "intent", "rationale", "missing", "factors"],
   additionalProperties: false,
 } as const;
 
@@ -125,18 +138,18 @@ You write the first-touch reply to an inbound lead, plus two follow-ups. You are
 
 Hard rules for the first email:
 - ${WORD_LIMIT} words maximum for the body, greeting and sign-off included.
-- The first sentence must refer to something specific they wrote. Not their company name alone -- the actual thing they said. If their message gave you nothing specific, say honestly that you want to understand their setup, and ask one question.
+- The first sentence must refer to something specific they wrote. Not their company name alone, but the actual thing they said. If their message gave you nothing specific, say that you want to understand their setup, and ask one question.
 - Exactly one ask. One question mark, or none plus a clear next step.
 - If they asked a direct factual question, answer it or commit to a specific answer. Never ignore a question to pitch a meeting.
 - No exclamation marks. No em-dashes. Never use any of these phrases: ${BANNED_LIST}.
 - Sign off as "Alex" on its own line, then "Traceview".
 
-Subject lines: ${7} words maximum, lowercase except proper nouns, no promotional words. It should read like a reply from a person, not a campaign. Good: "your 40M events question". Bad: "Unlock Deeper Insights With Traceview!".
+Subject lines: ${SUBJECT_WORD_LIMIT} words maximum, sentence case, no promotional words. It should read like a reply from a person, not a campaign. Good: "Your 40M events question". Bad: "Unlock Deeper Insights With Traceview!".
 
 ${CTA_LADDER}
 
 Follow-ups: write two, each with its own subject and angle.
-- Follow-up 1 lands 3 days later. It must add something the first email did not say -- a relevant number, a comparable team, a specific answer. Never "just bumping this".
+- Follow-up 1 lands 3 days later. It must add something the first email did not say: a relevant number, a comparable team, a specific answer. Never "just bumping this".
 - Follow-up 2 lands 8 days later. It is a close-the-loop note: short, no pressure, easy to say no to, and it makes clear you will stop.
 - Each follow-up body is 60 words maximum.
 
@@ -157,7 +170,7 @@ export function draftUserPrompt(
     `Enrichment: ${enrichment.useCase}`,
     `Signals they gave us: ${enrichment.signals.join(" | ") || "none"}`,
     `Score: ${score.score}/100 (${score.intent} intent). ${score.rationale}`,
-    `Routing band: ${route.target} — use the matching ask.`,
+    `Routing band: ${route.target}. Use the matching ask.`,
     ``,
     `Tone: ${TONE_GUIDE[tone]}`,
   ].join("\n");
@@ -206,14 +219,13 @@ export interface PromptNote {
 export const PROMPT_NOTES: PromptNote[] = [
   {
     stage: "enrich",
-    title: "Enrich",
+    title: "Read",
     kind: "llm",
-    summary:
-      "Turns seven raw fields into firmographics the next two stages can rely on.",
+    summary: "Works out the industry, how senior the person is, and what they need.",
     decisions: [
-      "A closed seniority enum, so routing code can branch on it without string matching.",
-      "An explicit anti-invention rule. Thin leads are where enrichment hallucinates, and a fabricated industry silently corrupts the score downstream.",
-      "Signals are quoted fragments, not summaries, so the rep can see the evidence rather than trusting the label.",
+      "Seniority comes from a fixed list, so the rules after it never have to guess.",
+      "The model is told not to invent. A made-up industry would quietly change the score.",
+      "Key phrases are copied from the message, so a salesperson can see the evidence.",
     ],
     system: ENRICH_SYSTEM,
     schema: ENRICH_SCHEMA,
@@ -222,42 +234,40 @@ export const PROMPT_NOTES: PromptNote[] = [
     stage: "score",
     title: "Score",
     kind: "llm",
-    summary: "Produces the 0-100 number that the routing rules consume.",
+    summary: "Gives each lead a number from 0 to 100, with the reasons behind it.",
     decisions: [
-      "Explicit bands with named evidence. Without them models cluster almost everything at 60-80 and the routing thresholds stop meaning anything.",
-      "Override rules beat the bands. Competitor recon reads as the most qualified message in the queue, so it needs a rule rather than a judgement call.",
-      "A clause that forbids rewarding politeness and spelling. The best lead in the seed set is a typo-ridden message with a contract end date.",
-      "'missing' names the one fact that would move the score, which turns the number into something a rep can act on.",
+      "Each score range names the evidence it needs. Without that, most leads land between 60 and 80.",
+      "Students and competitors always score low, however well their message is written.",
+      "Good spelling earns nothing. A messy note with a contract end date beats a polished one without.",
+      "It names the one missing fact worth asking for next.",
     ],
     system: SCORE_SYSTEM,
     schema: SCORE_SCHEMA,
   },
   {
     stage: "route",
-    title: "Route",
+    title: "Assign",
     kind: "code",
-    summary:
-      "Deterministic TypeScript. No prompt, by design — see lib/rules.ts.",
+    summary: "Picks who follows up and how soon. This step is rules, so there is no prompt.",
     decisions: [
-      "Threshold decisions belong in code the business can read, diff, and audit, not in a model.",
-      "Revenue ops can change who gets what without touching a prompt or redeploying a model.",
-      "The same lead and the same score always produce the same owner, which is what makes the queue trustworthy.",
+      "The same score and company size always go to the same person.",
+      "A sales team can change the cutoffs on the Rules page without touching AI.",
+      "Every handoff comes with the numbers that decided it.",
     ],
     system:
-      "// Stage 3 has no system prompt.\n//\n// score >= qualifiedScore && size >= enterpriseSize -> AE      (1h SLA)\n// score >= qualifiedScore && size <  enterpriseSize -> SMB     (4h SLA)\n// nurtureScore <= score < qualifiedScore            -> Nurture (48h SLA)\n// score < nurtureScore                              -> No action, no draft written",
+      "Score 70 or more, 200 people or more    Large Accounts, within 1 hour\nScore 70 or more, under 200 people       Small Accounts, within 4 hours\nScore 40 to 69                           Stay in Touch, within 48 hours\nScore under 40                           No Follow-Up, no email written",
     schema: null,
   },
   {
     stage: "draft",
-    title: "Draft",
+    title: "Write",
     kind: "llm",
-    summary:
-      "Writes the first touch plus two follow-ups, shaped by the routing band and the selected tone.",
+    summary: "Writes the first email and two follow-ups, matched to the lead and the tone you pick.",
     decisions: [
-      "The ask is tied to the routing band. Pushing a researcher to a sales call is how inbound gets burned; linking a blog post to someone with budget approved is worse.",
-      "A hard word cap and a 'first sentence must reference their message' rule. Those two do most of the work; the rest is banning the reflexes that make sales email sound like sales email.",
-      "An explicit banned-phrase list shared with the linter, so the prompt and the automated check cannot drift apart.",
-      "Follow-ups must add new information. 'Just bumping this' is the default failure mode and has to be named to be avoided.",
+      "The ask fits the lead. Someone ready to buy gets a meeting time; someone browsing gets a guide.",
+      `The email stays under ${WORD_LIMIT} words and opens with something the lead wrote.`,
+      "The list of banned sales phrases is the same one the email checks use.",
+      "Each follow-up has to add something new, and the second one says it is the last.",
     ],
     system: DRAFT_SYSTEM,
     schema: DRAFT_SCHEMA,

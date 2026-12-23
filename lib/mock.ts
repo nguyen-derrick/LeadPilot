@@ -1,4 +1,4 @@
-import { countWords, distinctiveTokens, evidenceOverlap, WORD_LIMIT } from "./quality";
+import { countWords, evidenceOverlap, WORD_LIMIT } from "./quality";
 import type {
   Draft,
   Enrichment,
@@ -7,17 +7,16 @@ import type {
   Lead,
   RouteDecision,
   Score,
+  ScoreFactor,
   Tone,
 } from "./types";
 
 /**
- * Deterministic mock pipeline for demo mode (no ANTHROPIC_API_KEY).
+ * Fixed logic that stands in for the model when no ANTHROPIC_API_KEY is set.
  *
- * Heuristics stand in for the model so the deployed demo behaves sensibly on
- * the seed leads AND on anything pasted in as CSV. Same input, same output,
- * every time. The drafting half is written to clear the same quality bar the
- * linter in lib/quality.ts enforces -- a demo whose sample output fails its
- * own checks is worse than no demo.
+ * It works on the sample leads and on anything imported as CSV. The same input
+ * always gives the same output, and every draft it writes has to clear the
+ * checks in lib/quality.ts.
  */
 
 function hash(s: string): number {
@@ -57,8 +56,9 @@ function inferIndustry(lead: Lead): string {
 function inferSeniority(title: string): Enrichment["seniority"] {
   const t = title.toLowerCase();
   if (/student|phd|candidate|intern|coursework/.test(t)) return "student";
-  if (/ceo|cto|cpo|cmo|chief|founder|owner|president|directrice g/.test(t)) return "c-level";
   if (/\bvp\b|vice president|head of/.test(t)) return "vp";
+  // Whole words only: "director" contains "cto".
+  if (/\b(?:ceo|cto|cpo|cmo|coo|cfo|chief|president|owner)\b|founder|directrice g/.test(t)) return "c-level";
   if (/director|diretora|directrice|\blead\b/.test(t)) return "director";
   if (/manager|\bops\b|administrator/.test(t)) return "manager";
   if (/analyst|engineer|designer|consultant|\bpm\b|product manager|solutions/.test(t)) return "ic";
@@ -68,48 +68,43 @@ function inferSeniority(title: string): Enrichment["seniority"] {
 function inferUseCase(lead: Lead): string {
   const m = lead.message.toLowerCase();
   if (/hiring|resume|\bjob\b|work for you|looking for work/.test(m))
-    return "Not a product use case: this is a job inquiry.";
+    return "None. This person is looking for a job.";
   if (/student|class project|dissertation|coursework|for an interview/.test(m))
-    return "Academic interest rather than a commercial evaluation.";
+    return "A study or class project, not a purchase.";
   if (/competitive|landscape|positioning|research for a client|can't say who|cannot say who/.test(m))
-    return "Reads as competitive research rather than a purchase evaluation.";
+    return "Market research on the product, not a purchase.";
   if (/websites?\b.*business|landscaping|build me a site/.test(m))
-    return "Mismatched request; nothing to do with product analytics.";
+    return "None. The request is for a different kind of product.";
   if (/self-host|residency|hipaa|soc ?2|gdpr|security review|compliance|\bbaa\b/.test(m))
-    return "Compliance-constrained analytics deployment with a security review in the path.";
+    return "Analytics that has to pass a security or privacy review first.";
   if (/replace|consolidat|migrat|off spreadsheets|current tool|in-house|homegrown|unmaintainable/.test(m))
-    return "Replacing or consolidating an analytics stack they already outgrew.";
+    return "Replacing or combining the analytics tools they use today.";
   if (/pricing|cost|quote|events\/mo|events per|how much/.test(m))
-    return "Actively costing out a switch against a known event volume.";
-  if (/retention|cohort|churn/.test(m))
-    return "Retention and cohort analysis for a product that is growing fast enough to care.";
+    return "Working out what a switch would cost.";
   if (/funnel|activation|onboarding|drop ?off/.test(m))
-    return "Funnel and activation reporting for a product team.";
+    return "Seeing where people drop off before they become active users.";
+  if (/retention|cohort|churn/.test(m))
+    return "Seeing whether customers come back over time.";
   if (/sdk|api|instrument|event schema|tracking plan/.test(m))
-    return "Technical evaluation of SDKs and instrumentation before any commercial conversation.";
-  return "General interest in product analytics; needs discovery before it can be qualified.";
+    return "Checking the technical setup before talking to sales.";
+  return "General interest in product analytics. Not clear yet what they need.";
 }
 
-/** Short fragments lifted from the lead's own words. Never invented. */
+/** Short phrases copied word for word from the lead's message, never invented. */
 function extractSignals(lead: Lead): string[] {
-  const out: string[] = [];
-  const msg = lead.message;
-  const push = (s?: string | null) => {
-    if (!s) return;
-    const v = s.trim();
-    if (v && !out.includes(v) && out.length < 4) out.push(v);
-  };
-
-  push(msg.match(/~?\s?\d[\d.,]*\s?[mkb]?\s*(?:events|mau|users|sessions)[^,.!?]*/i)?.[0]);
-  push(msg.match(/\b(?:amplitude|mixpanel|heap|posthog|ga4|google analytics|looker|tableau|segment|snowflake|bigquery)\b/i)?.[0]);
-  push(
-    msg.match(
-      /\b(?:budget (?:approved|set aside|signed off)|contract up in \w+|decision by [^,.!?]+|this quarter|by (?:end of )?(?:q[1-4]|march|april|may|june)|procurement)\b/i
-    )?.[0]
-  );
-  push(msg.match(/\b(?:soc ?2(?: type ii)?|hipaa|gdpr|data residency|self-host(?:ed|ing)?|\bbaa\b)\b/i)?.[0]);
-  push(msg.match(/\b(?:retention|cohort|funnel|session replay|activation|onboarding|churn)\b[^,.!?]{0,24}/i)?.[0]);
-  return out;
+  const patterns = [
+    /\bbudget (?:approved|set aside|signed off)/i,
+    /\b(?:contract up in \w+|decision by [^,.!?]+|this quarter|this week|by (?:the )?end of \w+|by q[1-4])\b/i,
+    /~?\d[\d.,]*\s?[mkb]?\s*(?:events|mau|users|sessions)\b(?:\s?\/\s?mo(?:nth)?\b| monthly\b)?/i,
+    /\b(?:replacing|consolidating|migrating from)(?:\s+[\w-]+){1,3}/i,
+    /\b(?:amplitude|mixpanel|heap|posthog|ga4|google analytics|looker|tableau|homegrown)\b/i,
+    /\b(?:soc ?2(?: type ii)?|hipaa|gdpr|self-host(?:ed|ing)?|baa)\b/i,
+    /\bdata residency\b/i,
+    /\b(?:session replay|activation|onboarding|retention|cohort|funnel|churn)s?\b(?: (?:reporting|metrics|curves|analytics|analysis))?/i,
+    /\b(?:not ready|nothing urgent|next year)\b/i,
+  ];
+  const found = patterns.flatMap((p) => lead.message.match(p)?.[0].trim() ?? []);
+  return [...new Set(found)].slice(0, 4);
 }
 
 export function mockEnrich(lead: Lead): Enrichment {
@@ -125,105 +120,98 @@ export function mockEnrich(lead: Lead): Enrichment {
 // Score
 // ---------------------------------------------------------------------------
 
-export function mockScore(lead: Lead, enrichment: Enrichment): Score {
+/** Messages that are not from a buyer. Any of these overrides everything else. */
+function disqualify(lead: Lead, enrichment: Enrichment): Score | null {
   const m = lead.message.toLowerCase();
-  let score = 42;
-  const reasons: string[] = [];
+  const no = (score: number, label: string, rationale: string, missing: string): Score => ({
+    score,
+    intent: "low",
+    rationale,
+    missing,
+    factors: [{ label, effect: "down" }],
+  });
+  if (/hiring|resume|\bjob\b|looking for work/.test(m))
+    return no(4, "Looking for a job", "Job seeker, not a buyer.", "Nothing. This belongs in the careers inbox.");
+  if (/do you guys do websites|landscaping|build me a site/.test(m))
+    return no(6, "Wants a different product", "Wants a website, not analytics.", "A need for product analytics.");
+  if (enrichment.seniority === "student")
+    return no(12, "Student project", "Student project, with no plan to buy.", "A company, a budget and a live product.");
+  if (/competitive|landscape research|client deck|can't say who|cannot say who|positioning/.test(m))
+    return no(
+      13,
+      "Reads like market research",
+      "Reads like research for a competitor or an unnamed client.",
+      "A named company with a product of its own."
+    );
+  return null;
+}
 
-  // Disqualifiers first; these override the bands entirely.
-  if (/hiring|resume|\bjob\b|looking for work/.test(m)) {
-    return {
-      score: 4,
-      intent: "low",
-      rationale: "Job inquiry, not a lead. Nothing for sales to do here.",
-      missing: "Nothing would qualify this; it belongs in the careers inbox.",
-    };
-  }
-  if (/do you guys do websites|landscaping|build me a site/.test(m)) {
-    return {
-      score: 6,
-      intent: "low",
-      rationale: "Wrong product entirely; this is not an analytics buyer.",
-      missing: "A product-analytics need of any kind.",
-    };
-  }
-  if (enrichment.seniority === "student") {
-    return {
-      score: 12,
-      intent: "low",
-      rationale: "Academic interest with no commercial buying intent behind it.",
-      missing: "A company, a budget, and a production app to instrument.",
-    };
-  }
-  if (/competitive|landscape research|client deck|can't say who|cannot say who|positioning/.test(m)) {
-    return {
-      score: 13,
-      intent: "low",
-      rationale:
-        "Reads as competitor or anonymous third-party recon. The fluency of the question is the tell, not a qualification.",
-      missing: "A named company and a product of their own to measure.",
-    };
-  }
+export function mockScore(lead: Lead, enrichment: Enrichment): Score {
+  const out = disqualify(lead, enrichment);
+  if (out) return out;
 
-  // Intent signals
-  if (/budget (approved|set aside|signed off)|decision by|contract up|procurement|this quarter|this week|by end of/.test(m)) {
-    score += 30;
-    reasons.push("an explicit timeline or budget");
-  }
-  if (/demo|walkthrough|call|talk to|scope a pilot|meet/.test(m)) {
-    score += 12;
-    reasons.push("a request for a conversation");
-  }
-  if (/pricing|cost|discount|quote|how much/.test(m)) {
-    score += 8;
-    reasons.push("a pricing-stage question");
-  }
-  if (/amplitude|mixpanel|heap|posthog|homegrown|unmaintainable|consolidat|migrat/.test(m)) {
-    score += 10;
-    reasons.push("a named incumbent to displace");
-  }
-  if (/next year|not ready|nothing urgent|newsletter|keep me|someday/.test(m)) {
-    score -= 18;
-    reasons.push("self-declared low urgency");
-  }
-  if (/lost|confusing|not sure|don'?t fully know|flying blind/.test(m)) {
-    score -= 5;
-    reasons.push("a need for education first");
-  }
+  const m = lead.message.toLowerCase();
+  const factors: ScoreFactor[] = [];
+  let raw = 42;
+  /** Adds points, and records the reason when it is worth showing. */
+  const add = (points: number, label?: string) => {
+    raw += points;
+    if (label) factors.push({ label, effect: points > 0 ? "up" : "down" });
+  };
 
-  // Fit signals
-  if (lead.companySize >= 200) {
-    score += 10;
-    reasons.push("mid-market or larger headcount");
-  } else if (lead.companySize >= 20) {
-    score += 5;
-  } else {
-    score -= 8;
-    reasons.push("a very small team");
-  }
-  if (enrichment.seniority === "c-level" || enrichment.seniority === "vp") {
-    score += 8;
-    reasons.push("a senior buyer in the thread");
-  }
-  if (lead.source === "demo request") score += 8;
-  if (lead.source === "pricing page") score += 5;
-  if (lead.source === "ebook download") score -= 4;
+  // What they said
+  if (/budget (?:approved|set aside|signed off)/.test(m)) add(30, "Budget is set");
+  else if (/decision by|contract up|procurement|this quarter|this week|by (?:the )?end of/.test(m))
+    add(30, "Has a deadline");
+  if (/\b(?:demo|walkthrough|call|talk to|scope a pilot|meet)\b/.test(m)) add(12, "Asked for a call or demo");
+  if (/\b(?:pricing|costs?|discounts?|quote|how much)\b/.test(m)) add(8, "Asked about price");
+  if (/amplitude|mixpanel|heap|posthog|homegrown|unmaintainable|consolidat|migrat/.test(m))
+    add(10, "Has a tool to replace");
+  if (/\b(?:evaluating|comparing)\b/.test(m)) add(8, "Comparing options now");
+  if (/next year|not ready|nothing urgent|newsletter|keep me|someday/.test(m)) add(-18, "Says there is no rush");
+  if (/\blost\b|confusing|not sure|don'?t fully know|flying blind/.test(m)) add(-5, "Not sure what they need yet");
 
-  // Deterministic jitter so scores do not look suspiciously round.
-  score += (hash(lead.id + lead.email) % 7) - 3;
-  score = Math.max(2, Math.min(97, Math.round(score)));
+  // Who they are
+  if (enrichment.seniority === "c-level" || enrichment.seniority === "vp") add(8, "Senior decision maker");
+  if (lead.companySize >= 200) add(10, "Larger company");
+  else if (lead.companySize >= 20) add(5);
+  else add(-8, "Very small team");
+  if (lead.source === "demo request") add(8);
+  if (lead.source === "pricing page") add(5);
+  if (lead.source === "ebook download") add(-4);
 
+  // A few points of fixed variation per lead, so ties are rare.
+  raw += (hash(lead.id + lead.email) % 7) - 3;
+
+  // Several strong leads pass 100 points. Easing the top end keeps them in
+  // order instead of flattening them all to the same capped score.
+  const eased = raw > 80 ? 80 + (raw - 80) * 0.42 : raw;
+  const score = Math.max(2, Math.min(97, Math.round(eased)));
   const intent: IntentLevel = score >= 70 ? "high" : score >= 40 ? "medium" : "low";
-  const rationale = reasons.length
-    ? `Driven by ${reasons.slice(0, 3).join(", ")}.`
-    : "Thin signal in both directions; defaulting to the middle of the band.";
 
-  let missing = "A timeline or a named budget owner.";
-  if (/budget|contract up|decision by|quarter/.test(m)) missing = "Confirmation of who signs and current event volume.";
-  else if (lead.companySize < 20) missing = "Evidence the team is large enough to need this.";
-  else if (!/demo|call|walkthrough|pricing/.test(m)) missing = "Any sign they want to talk to a human.";
+  const said = (label: string) => factors.some((f) => f.label === label);
+  let missing = "A deadline, or the name of who holds the budget.";
+  if (said("Budget is set") || said("Has a deadline"))
+    missing = "Who signs off, and how much data they track each month.";
+  else if (lead.companySize < 20) missing = "A sign the team is large enough to need this.";
+  else if (!said("Asked for a call or demo") && lead.source !== "demo request")
+    missing = "Whether they want to talk to someone.";
 
-  return { score, intent, rationale, missing };
+  return { score, intent, rationale: explain(factors), missing, factors };
+}
+
+/** The first three reasons on one line. */
+function explain(factors: ScoreFactor[]): string {
+  if (factors.length === 0) return "Not much to go on yet, so this lead sits in the middle.";
+  const text = factors
+    .slice(0, 3)
+    .map((f) => f.label.charAt(0).toLowerCase() + f.label.slice(1))
+    .join(", ");
+  return `${capitalize(text)}.`;
+}
+
+function capitalize(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -231,7 +219,8 @@ export function mockScore(lead: Lead, enrichment: Enrichment): Score {
 // ---------------------------------------------------------------------------
 
 function firstName(lead: Lead): string {
-  const raw = lead.name.trim().split(/\s+/)[0] ?? "there";
+  const words = lead.name.trim().split(/\s+/);
+  const raw = words.find((w) => !/^(?:dr|mr|mrs|ms|mx|prof)\.?$/i.test(w)) ?? "there";
   const cleaned = raw.replace(/[^A-Za-zÀ-ÿ'-]/g, "");
   if (!cleaned) return "there";
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
@@ -243,63 +232,110 @@ function companyLabel(lead: Lead): string {
   return c;
 }
 
+const QUESTION = /^(?:how|what|can|could|does|do|is|are|who|which|where|when)\b/i;
+
 /**
- * The most information-dense clause in their message, trimmed to something
- * quotable. Used when the archetype templates alone do not echo enough of
- * their own words to satisfy the linter.
+ * The clause that says the most, whole, never cut mid-phrase. Used when the
+ * templates alone do not reflect enough of what the lead wrote. A specific
+ * question wins over a statement, because it is the thing to answer.
  */
 function salientClause(lead: Lead): string | null {
-  const theirs = distinctiveTokens(lead.message);
-  if (theirs.size === 0) return null;
-
-  // Quote whole clauses only. Truncating mid-clause produces "...by end",
-  // which reads worse than not quoting them at all.
   const MAX_WORDS = 16;
   const clauses = lead.message
     .split(/[.!?;\n]+|,\s+(?=(?:and|but|so|we|i|they|our)\b)/i)
-    .map((c) => c.trim().replace(/^(?:and|but|so|hey|hi|hello)[,\s]+/i, ""))
+    .map((c) =>
+      c
+        .trim()
+        .replace(/^(?:and|but|so|hey|hi|hello)[,\s]+/i, "")
+        .replace(/^[^:]{1,20}:\s*/, "")
+        .replace(/[,;:]+$/, "")
+    )
     .filter((c) => {
       const n = c.split(/\s+/).length;
       return n >= 3 && n <= MAX_WORDS;
     });
 
   let best: string | null = null;
-  let bestScore = 1; // require at least 2 distinctive tokens
+  let bestScore = 1; // at least 2 distinctive words
   for (const clause of clauses) {
-    const score = evidenceOverlap(clause, lead.message).length;
+    const hits = evidenceOverlap(clause, lead.message).length;
+    const score = QUESTION.test(clause) && hits >= 4 ? hits + 10 : hits;
     if (score > bestScore) {
       bestScore = score;
       best = clause;
     }
   }
-  if (!best) return null;
-
-  const trimmed = best.replace(/[,;:]+$/, "");
-  return trimmed.charAt(0).toLowerCase() + trimmed.slice(1);
+  return best;
 }
 
-/** The concrete thing they said, reused verbatim so the draft proves it read them. */
+const SWAP: Record<string, string> = {
+  "i am": "you are", "i was": "you were", "i'm": "you're", im: "you're",
+  "i've": "you've", "i'll": "you'll", "i'd": "you'd",
+  "we're": "you're", "we've": "you've", "we'll": "you'll", "we'd": "you'd",
+  i: "you", we: "you", our: "your", my: "your", us: "you", me: "you", your: "our",
+};
+
+/** Restates a lead's own clause to them: "we're moving" becomes "you're moving". */
+export function restate(clause: string): string {
+  const lower = /^[A-Z][a-z'\s]/.test(clause) ? clause.charAt(0).toLowerCase() + clause.slice(1) : clause;
+  if (QUESTION.test(clause)) return `You asked "${lower}", so I will start there.`;
+  const swapped = lower.replace(
+    /\b(?:i am|i was|i'm|im|i've|i'll|i'd|we're|we've|we'll|we'd|i|we|our|my|us|me|your)\b/gi,
+    (word) => SWAP[word.toLowerCase()]
+  );
+  const start = /^\w+ing\b/.test(swapped)
+    ? "you're "
+    : /^(?:need|want|might|would|downloaded|grabbed|just)\b/.test(swapped)
+      ? "you "
+      : "";
+  return `You said ${start}${swapped}, so I will start there.`;
+}
+
+/** The concrete things they said, reused so the draft reflects their message. */
 interface Hooks {
   volume?: string;
   incumbent?: string;
+  /** Where they want their data sent. Not a tool they are leaving. */
+  warehouse?: string;
   deadline?: string;
   compliance?: string;
   feature?: string;
+  /** What they asked to see in the demo. */
+  demoTopic?: string;
 }
 
 function extractHooks(lead: Lead): Hooks {
   const m = lead.message;
+  const compliance = [
+    m.match(/\b(?:SOC ?2(?: Type II)?|HIPAA|GDPR|BAA)\b/i)?.[0],
+    /\bself-host(?:ed|ing)?\b/i.test(m) ? "the self-host option" : undefined,
+    m.match(/\bdata residency\b/i)?.[0],
+  ].filter(Boolean);
   return {
     volume: m.match(/~?\s?\d[\d.,]*\s?[mkb]?\s*(?:events|mau|users|sessions)/i)?.[0]?.trim(),
-    incumbent: m.match(
-      /\b(?:Amplitude|Mixpanel|Heap|PostHog|GA4|Google Analytics|Looker|Tableau|Segment|Snowflake|BigQuery)\b/i
-    )?.[0],
-    deadline: m.match(
-      /\b(?:contract up in \w+|budget approved|decision by [^,.!?]{0,20}|this quarter|by end of \w+|in March|in April)\b/i
-    )?.[0],
-    compliance: m.match(/\b(?:SOC ?2(?: Type II)?|HIPAA|GDPR|data residency|self-host(?:ed|ing)?|BAA)\b/i)?.[0],
-    feature: m.match(/\b(?:retention|cohort|funnel|session replay|activation|onboarding|churn)\b/i)?.[0],
+    incumbent: m.match(/\b(?:Amplitude|Mixpanel|Heap|PostHog|GA4|Google Analytics|Looker|Tableau)\b/i)?.[0],
+    warehouse: m.match(/\b(?:Snowflake|BigQuery|Segment)\b/i)?.[0],
+    deadline: deadlinePhrase(m),
+    compliance: compliance.length ? compliance.slice(0, 2).join(" and ") : undefined,
+    feature: m.match(/\b(?:retention|cohort|funnel|session replay|activation|onboarding|churn)\b/i)?.[0]
+      ?.toLowerCase()
+      .replace(/^(funnel|cohort)$/, "$1s"),
+    demoTopic:
+      m.match(/\b(?:see|include|cover) ([^.?!,]{4,60}?) in the (?:demo|walkthrough)\b/i)?.[1] ??
+      m.match(/\bdemo (?:focused on|of|covering) ([^.?!,]{4,60})/i)?.[1],
   };
+}
+
+/** Their deadline or budget as a phrase that can open a sentence. */
+function deadlinePhrase(message: string): string | undefined {
+  const contract = message.match(/\bcontract (?:is )?up in (\w+)/i);
+  if (contract) return `With your contract up in ${contract[1]}`;
+  if (/\bbudget (?:is )?(?:approved|set aside|signed off)/i.test(message)) return "With your budget already set";
+  const decision = message.match(/\bdecision by ([^,.!?]{1,20})/i);
+  if (decision) return `With a decision due by ${decision[1].trim()}`;
+  const end = message.match(/\bby (?:the )?end of (\w+)/i);
+  if (end) return `With the end of ${end[1]} in mind`;
+  return undefined;
 }
 
 type Archetype =
@@ -322,52 +358,53 @@ function archetypeOf(lead: Lead, hooks: Hooks): Archetype {
   return "vague";
 }
 
-/** Openers quote the lead back to themselves; that is the whole personalization budget. */
+/** The opener reflects what the lead wrote. */
 function buildOpener(lead: Lead, hooks: Hooks, archetype: Archetype): string {
   const co = companyLabel(lead);
   switch (archetype) {
     case "pricing":
       return hooks.volume
-        ? `You asked what ${hooks.volume} would actually cost, so here is the straight answer: at that volume you are in our growth tier, and I can put an exact number on it once I know how many of those are mobile.`
-        : `You asked what this would cost ${co}, and our pricing page buries the answer, so let me give it to you directly.`;
+        ? `You asked about the cost for ${hooks.volume}. That puts you in our growth tier, and I can give you the exact number once I know how much of it is mobile.`
+        : `You asked what this would cost ${co}. We charge by event volume, so the exact number depends on yours.`;
     case "compliance":
-      return `Starting with ${hooks.compliance}: we can meet that, and I would rather send you the documentation now than make you sit through a call to find out.`;
+      return `Starting with ${hooks.compliance}: we can meet that, and I will send you the documents now so you do not have to wait for a call.`;
     case "migration":
-      return hooks.incumbent
-        ? `Moving off ${hooks.incumbent} is the part worth getting right, and most of the risk is in the event schema rather than the tool.`
-        : `Consolidating what ${co} has now is the part worth getting right, and most of the risk sits in the event schema rather than the tool.`;
+      if (hooks.incumbent)
+        return `Moving off ${hooks.incumbent} is the part worth getting right, and most of the risk is in the event data rather than the tool.`;
+      if (/homegrown|in-house/i.test(lead.message))
+        return `Replacing a homegrown tool is the part worth getting right, and most of the risk is in the event data rather than the software.`;
+      return restate(salientClause(lead) ?? `you want to replace what ${co} uses today`);
     case "demo":
-      return `Happy to walk ${co} through it, and I read what you want covered so we can skip the generic tour.`;
+      return `I am happy to walk ${co} through it, and we can skip the generic tour.`;
     case "product":
-      return `On ${hooks.feature}: that is the thing we are actually built around, so you would not be bending the product to do it.`;
+      return `On ${hooks.feature}: that is what our product is built around.`;
     case "smallteam":
-      return `A ${lead.companySize}-person team is exactly where this either pays for itself or gets in the way, so it is worth being honest about which.`;
+      return `For a ${lead.companySize}-person team, this should pay for itself quickly or it is not worth doing.`;
     default:
-      return `Thanks for writing in about ${co}. I want to make sure I point you at the right thing rather than the standard overview.`;
+      return `Thanks for writing in about ${co}. I want to point you at the right thing rather than the standard overview.`;
   }
 }
 
-function buildSubstance(lead: Lead, hooks: Hooks, archetype: Archetype): string {
-  const co = companyLabel(lead);
+function buildSubstance(hooks: Hooks, archetype: Archetype, route: RouteDecision): string {
+  const demo = hooks.demoTopic ? ` The demo will cover ${hooks.demoTopic}, as you asked.` : "";
   switch (archetype) {
     case "pricing":
+      if (hooks.warehouse) return `And yes, you can send your events to ${hooks.warehouse}.`;
       return hooks.deadline
-        ? `Given ${hooks.deadline}, I can also price the overlap so you are not paying twice during the switch.`
-        : `No seat fees, so the number only moves with volume.`;
+        ? `${hooks.deadline}, I can also price the overlap so you are not paying twice during the switch.`
+        : `There are no per-person fees, so the number only moves with volume.`;
     case "compliance":
-      return `Teams in your position usually want the security review running in parallel with the technical evaluation rather than after it.`;
+      return `Teams like yours usually run the security review alongside the technical one, not after it.${demo}`;
     case "migration":
-      return hooks.volume
-        ? `At ${hooks.volume} we would map your existing events first so the historical comparisons survive the move.`
-        : `We map your existing events first, so the historical comparisons survive the move.`;
+      return `${hooks.volume ? `At ${hooks.volume}, we` : "We"} map your existing events first, so your past numbers still line up after the move.${demo}`;
     case "demo":
-      return `I will build the session around ${co}'s setup rather than a sample dataset.`;
+      return demo ? demo.trim() : `I will build the session around your setup rather than sample data.`;
     case "product":
-      return `Teams your size usually have it running against real data inside a week.`;
+      return `Teams your size usually have it running on real data within a week.`;
     case "smallteam":
-      return `At your stage the honest answer is that one well-instrumented funnel beats a full analytics rollout.`;
+      return `At your stage, one well-tracked funnel is worth more than a full rollout.`;
     default:
-      return `A short conversation will tell us both whether this is worth your time.`;
+      return route.target === "Nurture" ? "" : `A short conversation will tell us both whether this is worth your time.`;
   }
 }
 
@@ -380,7 +417,7 @@ function buildAsk(route: RouteDecision, archetype: Archetype, hooks: Hooks): str
       if (archetype === "pricing") {
         // Never ask for a number they already gave us; it signals nobody read it.
         return hooks.volume
-          ? `Want me to send the exact figure for that volume, or talk it through for 20 minutes?`
+          ? `Would a 20-minute call this week to go through the numbers be useful?`
           : `Can you tell me your rough monthly volume and I will send exact numbers?`;
       }
       return `Would 20 minutes this week be useful?`;
@@ -424,12 +461,13 @@ function applyTone(tone: Tone, parts: { opener: string; substance: string; ask: 
 function buildSubject(lead: Lead, hooks: Hooks, archetype: Archetype): string {
   if (archetype === "pricing" && hooks.volume) return `your ${hooks.volume} question`;
   if (archetype === "pricing") return `pricing for ${companyLabel(lead)}`;
-  if (archetype === "compliance" && hooks.compliance) return `${hooks.compliance} and next steps`;
+  if (archetype === "compliance" && hooks.compliance) return `${hooks.compliance.split(" and ")[0]} and next steps`;
   if (archetype === "migration" && hooks.incumbent) return `moving off ${hooks.incumbent}`;
-  if (archetype === "migration") return `consolidating your analytics`;
+  if (archetype === "migration")
+    return /homegrown|in-house/i.test(lead.message) ? `replacing your homegrown tool` : `combining your analytics tools`;
   if (archetype === "demo") return `your demo request`;
-  if (archetype === "product" && hooks.feature) return `your ${hooks.feature} question`;
-  if (archetype === "smallteam") return `a straight answer for ${companyLabel(lead)}`;
+  if (archetype === "product" && hooks.feature) return `your ${hooks.feature.replace(/s$/, "")} question`;
+  if (archetype === "smallteam") return `an answer for ${companyLabel(lead)}`;
   return `re: your note to Traceview`;
 }
 
@@ -437,35 +475,35 @@ function buildFollowUps(lead: Lead, hooks: Hooks, archetype: Archetype, route: R
   const co = companyLabel(lead);
   const nudge: FollowUp = {
     day: 3,
-    angle: "Adds a concrete data point the first email did not contain.",
+    angle: "Adds one useful fact the first email did not have.",
     subject:
       archetype === "pricing"
         ? `the overlap cost, specifically`
         : archetype === "compliance"
-          ? `our ${hooks.compliance ?? "security"} documentation`
-          : `one number on ${co}`,
+          ? `our ${hooks.compliance?.split(" and ")[0] ?? "security"} documents`
+          : `your first ${hooks.feature?.replace(/s$/, "") ?? "funnel"} report`,
     body:
       archetype === "pricing"
-        ? `Hi ${firstName(lead)},\n\nOne number I should have included: most teams switching mid-contract run both tools for about three weeks, and we do not bill for that overlap.\n\nStill happy to price your exact volume.\n\nAlex\nTraceview`
+        ? `Hi ${firstName(lead)},\n\nOne thing I should have included: most teams switching mid-contract run both tools for about three weeks, and we do not bill for that overlap.\n\nStill happy to price your exact volume.\n\nAlex\nTraceview`
         : archetype === "compliance"
           ? `Hi ${firstName(lead)},\n\nSending the ${hooks.compliance ?? "security"} package directly so your review can start without waiting on me. Data residency options are in section four.\n\nTell me if your team needs anything that is not in there.\n\nAlex\nTraceview`
-          : `Hi ${firstName(lead)},\n\nOne thing worth knowing: teams around ${co}'s size usually have their first ${hooks.feature ?? "funnel"} report running within a week of instrumenting.\n\nIf that timeline matters, the next step is short.\n\nAlex\nTraceview`,
+          : `Hi ${firstName(lead)},\n\nOne thing worth knowing: teams your size usually have their first ${hooks.feature?.replace(/s$/, "") ?? "funnel"} report running within a week of setup.\n\nWould a short call next week help?\n\nAlex\nTraceview`,
   };
 
   const close: FollowUp = {
     day: 8,
-    angle: "Closes the loop and makes it easy to say no. No third chase.",
+    angle: "Makes it easy to say no, then stops. There is no third chase.",
     subject: `closing the loop`,
     body: `Hi ${firstName(lead)},\n\nI have not heard back, which usually means the timing is wrong rather than the fit. I will stop here.\n\nIf ${co} picks this up later, reply to this thread and I will have the context.\n\nAlex\nTraceview`,
   };
 
   if (route.target === "Nurture") {
-    nudge.angle = "Useful without asking for anything; nurture leads are not chased.";
+    nudge.angle = "Sends something useful and asks for nothing back.";
     nudge.subject = `the guide I mentioned`;
-    nudge.body = `Hi ${firstName(lead)},\n\nHere is the setup guide I mentioned. It covers ${hooks.feature ?? "funnel and retention"} reporting end to end, with no account needed.\n\nNothing needed from you.\n\nAlex\nTraceview`;
+    nudge.body = `Hi ${firstName(lead)},\n\nHere is the setup guide I mentioned. It covers ${hooks.feature?.replace(/s$/, "") ?? "funnel and retention"} reporting end to end, with no account needed.\n\nNothing needed from you.\n\nAlex\nTraceview`;
   }
 
-  return [nudge, close];
+  return [nudge, close].map((f) => ({ ...f, subject: capitalize(f.subject) }));
 }
 
 function assemble(
@@ -498,7 +536,7 @@ export function mockDraft(
 
   let parts = applyTone(tone, {
     opener: buildOpener(lead, hooks, archetype),
-    substance: buildSubstance(lead, hooks, archetype),
+    substance: buildSubstance(hooks, archetype, route),
     ask: buildAsk(route, archetype, hooks),
   });
 
@@ -507,7 +545,7 @@ export function mockDraft(
   // This is the same bar the linter applies, checked against the same helper.
   if (evidenceOverlap(assemble(name, tone, parts), lead.message).length < 2) {
     const clause = salientClause(lead);
-    if (clause) parts = { ...parts, opener: `You said ${clause}, so I will start there.` };
+    if (clause) parts = { ...parts, opener: restate(clause) };
   }
 
   // Self-correction: a long message plus the technical addendum can run past
@@ -520,15 +558,14 @@ export function mockDraft(
   const body = assemble(name, tone, parts);
 
   return {
-    subject: buildSubject(lead, hooks, archetype),
+    subject: capitalize(buildSubject(lead, hooks, archetype)),
     body,
     tone,
     followUps: buildFollowUps(lead, hooks, archetype, route),
   };
 }
 
-/** Simulated model latency so demo mode feels like a real pipeline run. */
+/** A short pause per step, so a run can be followed by eye. */
 export function mockLatency(stage: string): number {
-  const base = stage === "draft" ? 900 : stage === "score" ? 560 : 460;
-  return base + Math.round(Math.random() * 240);
+  return stage === "draft" ? 480 : stage === "score" ? 340 : 280;
 }

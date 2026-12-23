@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SEED_LEADS } from "@/lib/leads";
-import { mockDraft, mockEnrich, mockScore } from "@/lib/mock";
+import { mockDraft, mockEnrich, mockScore, restate } from "@/lib/mock";
 import { checkEmail } from "@/lib/quality";
 import { routeLead } from "@/lib/rules";
 import { DEFAULT_RULES, TONES, type Lead, type Tone } from "@/lib/types";
@@ -170,5 +170,56 @@ describe("the demo queue passes its own linter", () => {
       const report = checkEmail({ subject: draft.subject, body: draft.body }, l);
       expect(report.checks.find((c) => c.id === "one-ask")?.level).toBe("pass");
     }
+  });
+});
+
+describe("reading a lead correctly", () => {
+  it("does not take a director for a CTO", () => {
+    // "director" contains "cto", which used to score directors as company leaders.
+    expect(mockEnrich(lead({ title: "Director of Digital Experience" })).seniority).toBe("director");
+    expect(mockEnrich(lead({ title: "CTO" })).seniority).toBe("c-level");
+  });
+
+  it("copies signals word for word and never cuts one mid-word", () => {
+    for (const l of SEED_LEADS) {
+      for (const signal of mockEnrich(l).signals) {
+        const at = l.message.indexOf(signal);
+        expect(at, `${l.name}: ${signal}`).toBeGreaterThanOrEqual(0);
+        expect(/\w/.test(l.message[at + signal.length] ?? "") && /\w$/.test(signal), `${l.name}: ${signal}`).toBe(false);
+      }
+    }
+  });
+
+  it("keeps strong leads apart instead of giving them all the top score", () => {
+    const strong = SEED_LEADS.map((l) => run(l).score.score).filter((s) => s >= 85);
+    expect(strong.length).toBeGreaterThan(4);
+    expect(strong.filter((s) => s === Math.max(...strong))).toHaveLength(1);
+  });
+
+  it("gives a reason with a direction for every sample that has a clear signal", () => {
+    const { score } = run(lead());
+    expect(score.factors).toContainEqual({ label: "Has a deadline", effect: "up" });
+    const cold = run(lead({ message: "Nothing urgent, maybe next year." })).score;
+    expect(cold.factors).toContainEqual({ label: "Says there is no rush", effect: "down" });
+  });
+});
+
+describe("writing back to a lead", () => {
+  it("greets a person, not their honorific", () => {
+    expect(run(lead({ name: "Dr. Elias Wentworth" })).draft.body).toMatch(/^Hi Elias,/);
+  });
+
+  it("restates their words from their side", () => {
+    expect(restate("We're consolidating three tools for our team")).toBe(
+      "You said you're consolidating three tools for your team, so I will start there."
+    );
+    expect(restate("need funnels wired into our stack")).toContain("You said you need funnels wired into your stack");
+    expect(restate("HIPAA is required")).toContain("You said HIPAA is required");
+  });
+
+  it("quotes a question as they asked it", () => {
+    expect(restate("Can your starter plan do cohorts")).toBe(
+      'You asked "can your starter plan do cohorts", so I will start there.'
+    );
   });
 });

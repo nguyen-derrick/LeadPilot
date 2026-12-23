@@ -1,17 +1,9 @@
 import type { EmailMessage, Lead } from "./types";
 
 /**
- * A deterministic linter for outbound email.
- *
- * Asking a model to "write a good email" and then shipping whatever it says
- * is the part of every AI GTM demo that quietly does not work. The rules a
- * human reviewer would actually apply -- is it short, does it prove it read
- * the message, is there exactly one ask, does it avoid the phrases that make
- * a reader delete on sight -- are cheap to express in code and expensive to
- * leave to chance. So they run on every draft, model-written or hand-edited,
- * and the result is visible in the UI rather than buried.
- *
- * This runs client-side on each keystroke, so it stays regex-and-counting.
+ * Six fixed checks on every outgoing email: short, specific to the lead, one
+ * ask, no sales filler, a clear subject and calm punctuation. They run on each
+ * keystroke, on AI drafts and on hand edits alike.
  */
 
 export const WORD_LIMIT = 90;
@@ -104,10 +96,14 @@ export function evidenceOverlap(body: string, message: string): string[] {
   return hits;
 }
 
-export function checkEmail(email: EmailMessage, lead: Lead): QualityReport {
+/**
+ * A follow-up sits in the same thread as the first email, so it does not have
+ * to quote the lead again or ask for anything. The other checks still apply.
+ */
+export function checkEmail(email: EmailMessage, lead: Lead, isFollowUp = false): QualityReport {
   const body = email.body ?? "";
   const subject = email.subject ?? "";
-  const checks: QualityCheck[] = [];
+  let checks: QualityCheck[] = [];
 
   // 1. Length
   const words = countWords(body);
@@ -122,18 +118,18 @@ export function checkEmail(email: EmailMessage, lead: Lead): QualityReport {
     detail:
       words === 0
         ? "Empty draft"
-        : `${words} words${words > WORD_LIMIT ? ` — ${words - WORD_LIMIT} over` : ""}`,
+        : `${words} words${words > WORD_LIMIT ? `, ${words - WORD_LIMIT} over` : ""}`,
   });
 
   // 2. Evidence it read the message
   const evidence = evidenceOverlap(body, lead.message);
   checks.push({
     id: "specific",
-    label: "References their message",
+    label: "Mentions their message",
     level: evidence.length >= 2 ? "pass" : evidence.length === 1 ? "warn" : "fail",
     detail: evidence.length
-      ? `Picks up: ${evidence.slice(0, 3).join(", ")}`
-      : "Nothing in the draft traces back to what they wrote",
+      ? `Mentions ${evidence.slice(0, 3).join(", ")}`
+      : "Nothing here comes from what they wrote",
   });
 
   // 3. Exactly one ask
@@ -143,15 +139,15 @@ export function checkEmail(email: EmailMessage, lead: Lead): QualityReport {
     /\b(?:here'?s|i'?ll send|sending|link|docs?|calendar|book|grab a time)\b/i.test(body);
   checks.push({
     id: "one-ask",
-    label: "Exactly one ask",
+    label: "One clear ask",
     level: !hasCta ? "fail" : questions > 1 ? "warn" : "pass",
     detail: !hasCta
       ? "No clear next step"
       : questions > 1
-        ? `${questions} questions — pick one`
+        ? `${questions} questions, pick one`
         : questions === 1
-          ? "One question, one next step"
-          : "Clear next step, no question needed",
+          ? "One question"
+          : "Clear next step",
   });
 
   // 4. Banned phrases
@@ -164,7 +160,7 @@ export function checkEmail(email: EmailMessage, lead: Lead): QualityReport {
       ? "No body to check"
       : found.length
         ? `Found: ${found.slice(0, 3).join(", ")}`
-        : "Clean",
+        : "None found",
   });
 
   // 5. Subject line
@@ -172,7 +168,7 @@ export function checkEmail(email: EmailMessage, lead: Lead): QualityReport {
   const subjectBad = SPAMMY_SUBJECT.test(subject) || /!$/.test(subject.trim());
   checks.push({
     id: "subject",
-    label: "Subject earns the open",
+    label: "Short, clear subject",
     level:
       subjectWords === 0 || subjectBad
         ? "fail"
@@ -191,14 +187,16 @@ export function checkEmail(email: EmailMessage, lead: Lead): QualityReport {
   const exclamations = (body.match(/!/g) ?? []).length;
   checks.push({
     id: "tone",
-    label: "No hype punctuation",
+    label: "Calm punctuation",
     level: !hasBody ? "fail" : exclamations === 0 ? "pass" : exclamations === 1 ? "warn" : "fail",
     detail: !hasBody
       ? "No body to check"
       : exclamations
         ? `${exclamations} exclamation mark${exclamations > 1 ? "s" : ""}`
-        : "Even tone",
+        : "No exclamation marks",
   });
+
+  if (isFollowUp) checks = checks.filter((c) => c.id !== "specific" && c.id !== "one-ask");
 
   const weight = (c: QualityCheck) => (c.level === "pass" ? 1 : c.level === "warn" ? 0.5 : 0);
   const raw = checks.reduce((sum, c) => sum + weight(c), 0);

@@ -1,4 +1,4 @@
-import type { Lead, LeadResult, StageId } from "./types";
+import { DEFAULT_RULES, TONES, type Lead, type LeadResult, type RoutingRules, type StageId, type Tone } from "./types";
 
 /**
  * Storage is an untrusted boundary, exactly like a model response.
@@ -86,6 +86,11 @@ export function isResult(value: unknown): value is LeadResult {
     if (!isObject(score)) return false;
     if (!isNum(score.score) || !isStr(score.intent)) return false;
     if (!isStr(score.rationale) || !isStr(score.missing)) return false;
+    // Added later than the rest, so older results are valid without it.
+    if (score.factors !== undefined) {
+      if (!Array.isArray(score.factors)) return false;
+      if (!score.factors.every((f) => isObject(f) && isStr(f.label) && isStr(f.effect))) return false;
+    }
   }
 
   if (route !== undefined) {
@@ -107,6 +112,24 @@ export function isResult(value: unknown): value is LeadResult {
   }
 
   return true;
+}
+
+/** Saved rules, keeping only values of the right type. The rest use defaults. */
+export function readRules(value: unknown): RoutingRules {
+  const rules: RoutingRules = { ...DEFAULT_RULES };
+  if (!isObject(value)) return rules;
+  for (const key of Object.keys(rules) as (keyof RoutingRules)[]) {
+    const saved = value[key];
+    if (typeof saved === typeof rules[key] && (isStr(saved) || isNum(saved))) {
+      Object.assign(rules, { [key]: saved });
+    }
+  }
+  return rules;
+}
+
+/** A saved tone, or null when it is not one this build knows. */
+export function readTone(value: unknown): Tone | null {
+  return TONES.find((t) => t.id === value)?.id ?? null;
 }
 
 /** Clear this build's saved state, and anything an older build left behind. */

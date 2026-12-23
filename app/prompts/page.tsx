@@ -1,127 +1,63 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Copy } from "@phosphor-icons/react";
+import { CopyButton } from "@/components/copy-button";
+import { Fork, Sparkle } from "@/components/icons";
 import { PROMPT_NOTES } from "@/lib/prompts";
 
 export default function PromptsPage() {
   const [active, setActive] = useState(PROMPT_NOTES[0].stage);
-  const [copied, setCopied] = useState(false);
   const note = PROMPT_NOTES.find((n) => n.stage === active) ?? PROMPT_NOTES[0];
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(note.system);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      /* clipboard blocked; the text is selectable */
-    }
-  };
+  const ai = note.kind === "llm";
 
   return (
-    <div className="mx-auto max-w-4xl space-y-5">
-      <div>
-        <h1 className="text-[22px] font-semibold tracking-tight text-ink">
-          The prompts, verbatim
-        </h1>
-        <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-ink-dim">
-          Exactly what live mode sends to Claude, with the reasoning behind each
-          choice. Stage 3 has no prompt on purpose: threshold decisions belong in
-          code the business can read and audit.
-        </p>
-      </div>
+    <div className="pb-8 pt-7">
+      <h1 className="lp-h1">What the AI Is Told to Do</h1>
+      <p className="mt-2 max-w-[62ch] text-[16px] text-ink-dim">
+        The exact instructions Claude gets at each step, and the thinking behind them. Choosing who follows up is a rule,
+        so it has no prompt.
+      </p>
 
-      <div className="flex flex-wrap gap-1 rounded-lg border border-edge bg-panel p-1">
-        {PROMPT_NOTES.map((n, i) => (
-          <button
-            key={n.stage}
-            onClick={() => setActive(n.stage)}
-            aria-pressed={active === n.stage}
-            className={`flex-1 rounded-[6px] px-3 py-2 text-[13px] font-medium transition-colors ${
-              active === n.stage
-                ? "bg-canvas-2 text-ink"
-                : "text-ink-dim hover:text-ink"
-            }`}
-          >
-            <span className="font-mono text-[10px] text-ink-faint">{i + 1}</span>{" "}
+      <div className="lp-tabs mt-5" role="group" aria-label="Pipeline Step">
+        {PROMPT_NOTES.map((n) => (
+          <button key={n.stage} type="button" onClick={() => setActive(n.stage)} aria-pressed={active === n.stage}>
             {n.title}
           </button>
         ))}
       </div>
 
-      <section className="card overflow-hidden">
-        <div className="border-b border-edge bg-panel-2 px-5 py-3.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-[15px] font-semibold text-ink">{note.title}</h2>
-            <span
-              className={`chip ${
-                note.kind === "llm"
-                  ? "border-violet/25 bg-violet-soft text-violet"
-                  : "border-edge bg-canvas-2 text-ink-dim"
-              }`}
-            >
-              {note.kind === "llm" ? "model call" : "TypeScript"}
-            </span>
-          </div>
-          <p className="mt-1 text-[12px] leading-relaxed text-ink-dim">
-            {note.summary}
-          </p>
-        </div>
-
-        <div className="border-b border-edge px-5 py-4">
-          <h3 className="text-[10px] font-medium uppercase tracking-wide text-ink-faint">
-            Why it is written this way
-          </h3>
-          <ul className="mt-2 space-y-2">
-            {note.decisions.map((d) => (
-              <li key={d} className="flex gap-2.5 text-[12px] leading-relaxed text-ink-dim">
-                <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-accent" />
-                <span>{d}</span>
-              </li>
-            ))}
+      <div className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
+        <section className="s-card">
+          <h2 className="flex items-center gap-2">
+            <span className={ai ? "text-brand" : ""}>{ai ? <Sparkle size={20} /> : <Fork size={20} />}</span>
+            {note.title}
+          </h2>
+          <p className="mt-2">{note.summary}</p>
+          <h3 className="lp-label mt-4">Why It Works This Way</h3>
+          <ul className="mt-2 grid gap-2.5 pl-4 marker:text-brand" style={{ listStyle: "disc" }}>
+            {note.decisions.map((d) => <li key={d} className="text-ink-dim">{d}</li>)}
           </ul>
-        </div>
+        </section>
 
-        <div className="relative">
-          <div className="flex items-center justify-between border-b border-edge bg-canvas-2/50 px-5 py-2">
-            <span className="font-mono text-[10px] uppercase tracking-wide text-ink-faint">
-              {note.kind === "llm" ? "system prompt" : "lib/rules.ts"}
-            </span>
-            <button onClick={copy} className="btn btn-quiet px-2 py-1 text-[11px]">
-              {copied ? <Check size={12} weight="bold" /> : <Copy size={12} />}
-              {copied ? "Copied" : "Copy"}
-            </button>
+        <section className="s-card">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="s-h2">{ai ? "The Prompt" : "The Default Rules"}</h2>
+            <CopyButton key={note.stage} label="Copy" text={note.system} />
           </div>
-          <pre className="overflow-x-auto whitespace-pre-wrap px-5 py-4 font-mono text-[11.5px] leading-relaxed text-ink-dim">
+          <pre tabIndex={0} className="mt-3 max-h-[560px] overflow-auto whitespace-pre-wrap rounded-xl bg-well p-4 font-mono text-[14px] leading-relaxed">
             {note.system}
           </pre>
-        </div>
-
-        {note.schema != null && (
-          <div className="border-t border-edge">
-            <div className="border-b border-edge bg-canvas-2/50 px-5 py-2">
-              <span className="font-mono text-[10px] uppercase tracking-wide text-ink-faint">
-                output schema — constrains generation and validates the reply
-              </span>
-            </div>
-            <pre className="overflow-x-auto px-5 py-4 font-mono text-[11px] leading-relaxed text-ink-dim">
-              {JSON.stringify(note.schema, null, 2)}
-            </pre>
-          </div>
-        )}
-      </section>
-
-      <p className="card p-4 text-[12px] leading-relaxed text-ink-dim">
-        Each model stage is called with structured outputs: the Zod schema in{" "}
-        <code className="font-mono text-ink">lib/schemas.ts</code> both
-        constrains generation and validates the reply, so a stage either returns
-        well-formed data or fails at the boundary. Draft output is then run
-        through the same deterministic linter the composer shows, which shares
-        its banned-phrase list with the drafting prompt so the two cannot drift
-        apart. In demo mode nothing is sent anywhere — heuristic mocks stand in
-        so the pipeline is clickable without a key.
-      </p>
+          {note.schema != null && (
+            <details className="mt-3">
+              <summary className="lp-link min-h-10 py-2">Show the Answer Format</summary>
+              <p className="s-sub">Claude has to reply in this shape. Anything else is rejected before it reaches the page.</p>
+              <pre tabIndex={0} className="mt-2 max-h-[420px] overflow-auto rounded-xl bg-well p-4 font-mono text-[13px] leading-relaxed">
+                {JSON.stringify(note.schema, null, 2)}
+              </pre>
+            </details>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

@@ -133,11 +133,12 @@ describe("resultsToCsv", () => {
     expect(values.slice(7)).toEqual(Array(HEADER_COUNT - 7).fill(""));
   });
 
-  it("leaves the SLA blank for a lead nobody is chasing", () => {
+  it("leaves the owner and SLA blank for a lead nobody is chasing", () => {
     const l = lead({ message: "Are you hiring? Here is my resume." });
     const result = processed(l);
     const row = records(resultsToCsv([l], { [l.id]: result }))[1];
     expect(cells(row)[13]).toBe("No action");
+    expect(cells(row)[14]).toBe("");
     expect(cells(row)[15]).toBe("");
   });
 

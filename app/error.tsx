@@ -4,60 +4,36 @@ import { useEffect } from "react";
 import { clearPersisted } from "@/lib/persisted";
 
 /**
- * Last line of defence. The store already drops saved state it cannot render,
- * but a white screen reading "a client-side exception has occurred" is the
- * worst possible failure for a demo, so anything that still slips through
- * lands here with a way out instead.
+ * Last safety net. Saved data the app cannot show is already dropped on load,
+ * so this page should be rare, but it always offers a way back.
  */
-export default function Error({
-  error,
-  reset,
-}: {
-  error: Error & { digest?: string };
-  reset: () => void;
-}) {
+export default function ErrorPage({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
   useEffect(() => {
     console.error(error);
   }, [error]);
 
   return (
-    <main className="mx-auto flex min-h-[70vh] w-full max-w-[560px] flex-col justify-center px-4">
-      <div className="card p-7">
-        <p className="text-[11px] font-medium uppercase tracking-wider text-ink-faint">
-          Something broke
+    <div className="mx-auto max-w-[560px] py-20">
+      <div className="s-card">
+        <h1 className="lp-h1">This Page Did Not Load</h1>
+        <p className="mt-3 text-ink-dim">
+          Data saved in this browser by an older version is the usual cause. Clearing it brings the sample leads back.
         </p>
-        <h1 className="mt-2 text-xl font-semibold tracking-tight text-ink">
-          This page could not render.
-        </h1>
-        <p className="mt-3 text-[13px] leading-relaxed text-ink-soft">
-          Usually this means saved pipeline data in your browser was written by
-          an older version of LeadPilot. Clearing it and running the pipeline
-          again fixes it. Nothing is stored on a server, so nothing is lost.
-        </p>
-
-        {error.digest && (
-          <p className="mt-4 font-mono text-[11px] text-ink-faint">
-            digest {error.digest}
-          </p>
-        )}
-
-        <div className="mt-6 flex flex-wrap gap-2">
+        <div className="mt-5 flex flex-wrap gap-2">
           <button
-            className="btn btn-primary"
+            type="button"
+            className="s-btn s-btn-main"
             onClick={() => {
               clearPersisted();
-              // A full load, not reset(): the bad value may already be in
-              // React state, where re-rendering would just hit it again.
+              // A full load, because the bad value may already be in memory.
               window.location.href = "/";
             }}
           >
-            Clear saved data and restart
+            Clear and Start Over
           </button>
-          <button className="btn" onClick={reset}>
-            Try again
-          </button>
+          <button type="button" className="s-btn" onClick={reset}>Try Again</button>
         </div>
       </div>
-    </main>
+    </div>
   );
 }

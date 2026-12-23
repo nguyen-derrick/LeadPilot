@@ -1,7 +1,8 @@
 // Relative imports and no alias, so this file runs under the vitest setup on
 // the tests-and-ci branch without needing any config of its own.
 import { describe, expect, it } from "vitest";
-import { isLead, isResult, KEYS } from "../persisted";
+import { isLead, isResult, KEYS, readRules, readTone } from "../persisted";
+import { DEFAULT_RULES } from "../types";
 
 const statuses = { enrich: "done", score: "done", route: "done", draft: "done" };
 
@@ -94,6 +95,16 @@ describe("isResult", () => {
     });
   });
 
+  it("accepts results with or without score factors, but not malformed ones", () => {
+    const r = clone();
+    r.score.factors = [{ label: "Has a deadline", effect: "up" }];
+    expect(isResult(r)).toBe(true);
+    r.score.factors = ["Has a deadline"];
+    expect(isResult(r)).toBe(false);
+    r.score.factors = "Has a deadline";
+    expect(isResult(r)).toBe(false);
+  });
+
   it("rejects a draft with the wrong number of follow-ups, which the tabs index into", () => {
     const r = clone();
     r.draft.followUps = [r.draft.followUps[0]];
@@ -134,5 +145,24 @@ describe("isLead", () => {
   it("rejects a lead with no id, which would break every lookup", () => {
     const { id: _id, ...rest } = lead;
     expect(isLead(rest)).toBe(false);
+  });
+});
+
+describe("saved settings", () => {
+  it("keeps valid rules and replaces the rest with defaults", () => {
+    expect(readRules({ qualifiedScore: 80, enterpriseSize: "200", aeOwner: 5, extra: true })).toEqual({
+      ...DEFAULT_RULES,
+      qualifiedScore: 80,
+    });
+  });
+
+  it.each([null, undefined, "x", 4, []])("uses the defaults for %o", (value) => {
+    expect(readRules(value)).toEqual(DEFAULT_RULES);
+  });
+
+  it("only accepts a tone this build knows", () => {
+    expect(readTone("warm")).toBe("warm");
+    expect(readTone("pirate")).toBeNull();
+    expect(readTone(null)).toBeNull();
   });
 });
