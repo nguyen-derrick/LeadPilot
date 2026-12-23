@@ -20,7 +20,7 @@ export const FIELDS: { id: DetailField; label: string }[] = [
 
 export const SENIORITY_LABELS: Record<Enrichment["seniority"], string> = {
   "c-level": "Company leader",
-  vp: "Vice president level",
+  vp: "Senior leader",
   director: "Director",
   manager: "Manager",
   ic: "Team member",

@@ -227,8 +227,20 @@ select {
   width: auto;
 }
 @media (min-width: 1024px) {
+  .lp-switch .lp-select {
+    padding-left: 10px;
+    padding-right: 28px;
+    background-position-x: right 10px;
+    font-size: 14px;
+  }
+  .lp-act .s-btn {
+    gap: 6px;
+    font-size: 14px;
+  }
+}
+@media (min-width: 1024px) {
   .lp-top {
-    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 286px;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 292px;
     grid-template-rows: auto 1fr;
     gap: 8px 28px;
     min-height: 122px;

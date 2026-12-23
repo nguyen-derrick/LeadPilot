@@ -48,7 +48,7 @@ export function Workbench({ row, ranked, onImport }: { row: RankedLead; ranked?:
     <section className="s-card" aria-labelledby="lead-name" style={{ padding: 0 }}>
       <div className="lp-top">
         <div ref={top} className="flex min-w-0 scroll-mt-[122px] items-center gap-4 md:scroll-mt-20">
-          <ScoreRing score={score?.score} size={88} />
+          <ScoreRing key={lead.id} score={score?.score} size={88} />
           <div className="min-w-0">
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] font-semibold text-brand">
               {rank === 1 ? `Best of ${leads.length} Leads` : rank ? `Number ${rank} of ${leads.length} Leads` : "New Lead"}
@@ -62,7 +62,7 @@ export function Workbench({ row, ranked, onImport }: { row: RankedLead; ranked?:
         </div>
 
         <div className="min-w-0">
-          <h3 className="lp-label mb-1">{enriched && added.length ? "Why the Score Moved" : enriched ? "Why It Stayed the Same" : "First Look, From the Message Alone"}</h3>
+          <h3 className="lp-label mb-1">{enriched && before?.score !== score?.score ? "Why the Score Moved" : enriched ? "Why It Stayed the Same" : "First Look, From the Message Alone"}</h3>
           <FactorList factors={(added.length ? added : (score?.factors ?? [])).slice(0, 4)} layout="flow" />
           {route && (
             <p className="mt-2 flex flex-wrap items-center gap-1.5 text-ink-dim">

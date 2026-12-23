@@ -77,7 +77,7 @@ describe("added details on imported leads", () => {
   it("reads work and personal emails, role level and signals from the row", () => {
     const lead = imported("Name,Email,Company,Title,Notes", 'Bo Lee,bo@lumen.co,Lumen,VP Sales,"Budget approved, replacing Mixpanel"');
     expect(detail(lead, "email").value).toBe("Work, lumen.co");
-    expect(detail(lead, "seniority").value).toBe("Vice president level");
+    expect(detail(lead, "seniority").value).toBe("Senior leader");
     expect(detail(lead, "tools")).toMatchObject({ value: "Mixpanel", source: "Message" });
     expect(detail(lead, "signal").value).toBe("“Budget approved”");
   });
