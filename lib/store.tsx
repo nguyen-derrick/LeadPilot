@@ -11,10 +11,13 @@ import {
   type ReactNode,
 } from "react";
 import { SEED_LEADS } from "./leads";
+import { isLead, isResult, KEYS, readRules, readTone } from "./persisted";
+import { firstLook, mergeSaved, messageOnly, processSamples, rankLeads } from "./pipeline";
 import { routeLead } from "./rules";
 import {
   DEFAULT_RULES,
   emptyResult,
+  type DetailField,
   type Draft,
   type Enrichment,
   type Lead,
@@ -26,311 +29,368 @@ import {
   type Tone,
 } from "./types";
 
+/** Leads processed at the same time. */
 const CONCURRENCY = 3;
+
+/** How long one source is shown while a lead is enriched on screen. */
+const PROBE_MS = 230;
+
+/** A pause that visitors who asked for less motion do not sit through. */
+const pause = (ms: number) =>
+  matchMedia("(prefers-reduced-motion: reduce)").matches ? Promise.resolve() : new Promise((r) => setTimeout(r, ms));
+
+const STATUS = (enrich: StageStatus, score: StageStatus, route: StageStatus, draft: StageStatus) => ({
+  enrich,
+  score,
+  route,
+  draft,
+});
 
 interface PilotState {
   leads: Lead[];
   results: Record<string, LeadResult>;
   rules: RoutingRules;
-  tone: Tone;
+  /** True when a Claude key is set, so runs call the model. */
+  live: boolean;
   running: boolean;
-  runningCount: number;
-  runLead: (id: string, tone?: Tone) => Promise<void>;
+  /** Progress of the current batch, or null when none is running. */
+  progress: { done: number; total: number } | null;
+  /** The lead on screen: the one picked, or the best one. */
+  selectedId: string | undefined;
+  select: (id: string) => void;
+  /** The source being checked right now, while a lead is enriched on screen. */
+  probe: { id: string; field: DetailField; source: string } | null;
+  /** Runs every step for one lead, filling in its details one by one. */
+  enrichLead: (id: string) => Promise<void>;
+  /** Takes one lead back to its first look. */
+  undoLead: (id: string) => void;
   runMany: (ids: string[]) => Promise<void>;
   runAll: () => Promise<void>;
   cancelRun: () => void;
+  redraft: (id: string, tone: Tone) => Promise<void>;
   setRules: (r: RoutingRules) => void;
-  setTone: (t: Tone) => void;
   updateDraft: (leadId: string, patch: Partial<Draft>) => void;
   importLeads: (leads: Lead[]) => void;
-  resetDemo: () => void;
+  resetAll: () => void;
 }
 
 const Ctx = createContext<PilotState | null>(null);
 
-export function PilotProvider({ children }: { children: ReactNode }) {
-  const [leads, setLeads] = useState<Lead[]>(SEED_LEADS);
-  const [results, setResults] = useState<Record<string, LeadResult>>({});
-  const [rules, setRulesState] = useState<RoutingRules>(DEFAULT_RULES);
-  const [tone, setToneState] = useState<Tone>("direct");
-  const [runningIds, setRunningIds] = useState<string[]>([]);
+class Cancelled extends Error {}
 
-  // Refs so long-running pipeline work always reads current settings without
-  // re-creating the callbacks (and therefore restarting in-flight runs).
+function save(storage: "local" | "session", key: string, value: unknown) {
+  try {
+    (storage === "local" ? localStorage : sessionStorage).setItem(key, JSON.stringify(value));
+  } catch {
+    // Private mode or full storage. Everything still works for this visit.
+  }
+}
+
+export function PilotProvider({ live, children }: { live: boolean; children: ReactNode }) {
+  const [leads, setLeads] = useState<Lead[]>(SEED_LEADS);
+  const [results, setResults] = useState<Record<string, LeadResult>>(() => processSamples(DEFAULT_RULES, "direct"));
+  const [rules, setRulesState] = useState<RoutingRules>(DEFAULT_RULES);
+  const [runningIds, setRunningIds] = useState<string[]>([]);
+  const [progress, setProgress] = useState<PilotState["progress"]>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [probe, setProbe] = useState<PilotState["probe"]>(null);
+  const [restored, setRestored] = useState(false);
+
+  // Refs, so a run in flight always reads the latest values.
   const rulesRef = useRef(rules);
   rulesRef.current = rules;
-  const toneRef = useRef(tone);
-  toneRef.current = tone;
   const leadsRef = useRef(leads);
   leadsRef.current = leads;
-  const cancelRef = useRef(false);
+  const resultsRef = useRef(results);
+  resultsRef.current = results;
+  const toneRef = useRef<Tone>("direct");
+  /** Goes up on every stop or reset. Work started under an older number is dropped. */
+  const runRef = useRef(0);
 
-  // Restore rule edits and the last session's results so deep links and
-  // refreshes do not land on an empty pipeline.
+  // Bring back this visitor's rules, tone, leads and results.
   useEffect(() => {
     try {
-      const savedRules = localStorage.getItem("leadpilot.rules");
-      if (savedRules) setRulesState({ ...DEFAULT_RULES, ...JSON.parse(savedRules) });
-      const savedTone = localStorage.getItem("leadpilot.tone");
-      if (savedTone) setToneState(JSON.parse(savedTone) as Tone);
+      const savedRules = readRules(JSON.parse(localStorage.getItem(KEYS.rules) ?? "null"));
+      const savedTone = readTone(JSON.parse(localStorage.getItem(KEYS.tone) ?? "null"));
+      setRulesState(savedRules);
+      if (savedTone) toneRef.current = savedTone;
 
-      const savedLeads = sessionStorage.getItem("leadpilot.leads");
-      if (savedLeads) setLeads(JSON.parse(savedLeads));
-      const savedResults = sessionStorage.getItem("leadpilot.results");
-      if (savedResults) {
-        const parsed = JSON.parse(savedResults) as Record<string, LeadResult>;
-        // Anything caught mid-flight by the refresh is stale, not running.
-        for (const r of Object.values(parsed)) {
-          r.timings ??= {};
-          for (const key of Object.keys(r.statuses) as StageId[]) {
-            if (r.statuses[key] === "running") r.statuses[key] = "queued";
-          }
-        }
-        setResults(parsed);
-      }
+      const savedLeads: unknown = JSON.parse(sessionStorage.getItem(KEYS.leads) ?? "null");
+      if (Array.isArray(savedLeads) && savedLeads.length > 0 && savedLeads.every(isLead)) setLeads(savedLeads);
+
+      // Saved state can come from an older version of the app, so anything
+      // that is not the shape this one renders is dropped.
+      const savedResults: unknown = JSON.parse(sessionStorage.getItem(KEYS.results) ?? "null");
+      const valid = Object.fromEntries(
+        Object.entries(savedResults && typeof savedResults === "object" ? savedResults : {}).filter(
+          (entry): entry is [string, LeadResult] => isResult(entry[1])
+        )
+      );
+      setResults(mergeSaved(valid, savedRules, toneRef.current));
     } catch {
-      // ignore corrupt storage
+      // Unreadable storage. The sample leads are already on screen.
     }
+    setRestored(true);
   }, []);
 
   useEffect(() => {
-    try {
-      sessionStorage.setItem("leadpilot.results", JSON.stringify(results));
-      sessionStorage.setItem("leadpilot.leads", JSON.stringify(leads));
-    } catch {
-      // storage full or unavailable; the app still works in-memory
-    }
-  }, [results, leads]);
+    // Never save over a visit's data before it has been read back.
+    if (!restored) return;
+    save("session", KEYS.results, results);
+    save("session", KEYS.leads, leads);
+  }, [restored, results, leads]);
 
   const setRules = useCallback((r: RoutingRules) => {
     setRulesState(r);
-    try {
-      localStorage.setItem("leadpilot.rules", JSON.stringify(r));
-    } catch {
-      /* private mode: rules still apply in-memory */
-    }
+    save("local", KEYS.rules, r);
   }, []);
 
-  const setTone = useCallback((t: Tone) => {
-    setToneState(t);
-    try {
-      localStorage.setItem("leadpilot.tone", JSON.stringify(t));
-    } catch {
-      /* private mode */
-    }
+  const selectedId = useMemo(() => {
+    if (picked && leads.some((l) => l.id === picked)) return picked;
+    const ranked = rankLeads(leads, results);
+    return (ranked.find((r) => r.rank === 1) ?? ranked[0])?.lead.id;
+  }, [picked, leads, results]);
+  const selectedRef = useRef(selectedId);
+  selectedRef.current = selectedId;
+
+  const patch = useCallback((id: string, update: (prev: LeadResult) => LeadResult) => {
+    setResults((prev) => ({ ...prev, [id]: update(prev[id] ?? emptyResult()) }));
   }, []);
 
-  const patch = useCallback(
-    (leadId: string, updater: (prev: LeadResult) => LeadResult) => {
-      setResults((prev) => ({
-        ...prev,
-        [leadId]: updater(prev[leadId] ?? emptyResult()),
-      }));
-    },
-    []
-  );
-
+  /** One AI step on the server. */
   const callStage = useCallback(
     async (
-      stage: "enrich" | "score" | "draft",
+      stage: Exclude<StageId, "route">,
       lead: Lead,
       extra: { enrichment?: Enrichment; score?: Score; tone?: Tone } = {}
     ) => {
       const res = await fetch("/api/pipeline", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          stage,
-          lead,
-          rules: rulesRef.current,
-          ...extra,
-        }),
+        body: JSON.stringify({ stage, lead, rules: rulesRef.current, ...extra }),
+      }).catch(() => {
+        throw new Error("No connection. Check your internet and run this lead again.");
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? `Stage ${stage} failed`);
+      if (!res.ok) throw new Error(data.error ?? "This step did not finish.");
       return data.result;
     },
     []
   );
 
-  const runLead = useCallback(
-    async (id: string, toneOverride?: Tone) => {
-      const lead = leadsRef.current.find((l) => l.id === id);
-      if (!lead) return;
-      const activeTone = toneOverride ?? toneRef.current;
-
-      setRunningIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
-      patch(id, () => emptyResult());
-
-      const timings: Record<string, number> = {};
-      const timed = async <T,>(stage: StageId, fn: () => Promise<T>): Promise<T> => {
-        const t0 = performance.now();
-        const out = await fn();
-        timings[stage] = Math.round(performance.now() - t0);
-        return out;
+  /**
+   * Runs `work` for one lead. If it is stopped or cannot finish, the lead goes
+   * back to the result it had before, so nothing is lost.
+   */
+  const guarded = useCallback(
+    async (id: string, work: (alive: () => void) => Promise<void>) => {
+      const run = runRef.current;
+      const before = resultsRef.current[id];
+      const alive = () => {
+        if (runRef.current !== run) throw new Cancelled();
       };
-
+      setRunningIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
       try {
-        patch(id, (r) => ({ ...r, statuses: { ...r.statuses, enrich: "running" } }));
-        const enrichment = (await timed("enrich", () =>
-          callStage("enrich", lead)
-        )) as Enrichment;
-        if (cancelRef.current) throw new Error("Run cancelled");
-        patch(id, (r) => ({
-          ...r,
-          enrichment,
-          timings: { ...r.timings, ...timings },
-          statuses: { ...r.statuses, enrich: "done", score: "running" },
-        }));
-
-        const score = (await timed("score", () =>
-          callStage("score", lead, { enrichment })
-        )) as Score;
-        if (cancelRef.current) throw new Error("Run cancelled");
-        patch(id, (r) => ({
-          ...r,
-          score,
-          timings: { ...r.timings, ...timings },
-          statuses: { ...r.statuses, score: "done", route: "running" },
-        }));
-
-        // Stage 3: local TypeScript rules, never an LLM call.
-        const t0 = performance.now();
-        const route = routeLead(lead, score, rulesRef.current);
-        timings.route = Math.max(1, Math.round(performance.now() - t0));
-        patch(id, (r) => ({
-          ...r,
-          route,
-          timings: { ...r.timings, ...timings },
-          statuses: {
-            ...r.statuses,
-            route: "done",
-            draft: route.target === "No action" ? "done" : "running",
-          },
-        }));
-
-        if (route.target === "No action") {
-          // Nobody should spend time emailing this one, so nothing is written.
-          patch(id, (r) => ({ ...r, draft: undefined, completedAt: Date.now() }));
-        } else {
-          const draft = (await timed("draft", () =>
-            callStage("draft", lead, { enrichment, score, tone: activeTone })
-          )) as Omit<Draft, "tone">;
-          patch(id, (r) => ({
-            ...r,
-            draft: { ...draft, tone: activeTone },
-            edited: false,
-            timings: { ...r.timings, ...timings },
-            statuses: { ...r.statuses, draft: "done" },
-            completedAt: Date.now(),
-          }));
-        }
+        await work(alive);
       } catch (err) {
-        const message = err instanceof Error ? err.message : "Pipeline failed";
-        patch(id, (r) => {
-          const statuses = { ...r.statuses };
-          for (const key of Object.keys(statuses) as StageId[]) {
-            if (statuses[key] === "running") statuses[key] = "failed";
-          }
-          return { ...r, error: message, statuses, timings: { ...r.timings, ...timings } };
-        });
+        setProbe((p) => (p?.id === id ? null : p));
+        // After a reset the lead may be gone, and reset has already tidied up.
+        if (!leadsRef.current.some((l) => l.id === id)) return;
+        const error = err instanceof Cancelled ? undefined : err instanceof Error ? err.message : "Something went wrong.";
+        const base = before ?? (error ? { statuses: STATUS("failed", "queued", "queued", "queued") } : emptyResult());
+        patch(id, () => ({ ...base, error }));
       } finally {
         setRunningIds((prev) => prev.filter((x) => x !== id));
       }
     },
-    [callStage, patch]
+    [patch]
   );
 
-  /** Bounded-concurrency worker pool over an explicit list of leads. */
-  const runMany = useCallback(
-    async (ids: string[]) => {
-      if (ids.length === 0) return;
-      cancelRef.current = false;
-      const queue = [...ids];
-      const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-        while (queue.length > 0 && !cancelRef.current) {
-          const next = queue.shift();
-          if (next) await runLead(next);
+  const runLead = useCallback(
+    async (id: string, onScreen = false) => {
+      const lead = leadsRef.current.find((l) => l.id === id);
+      if (!lead) return;
+      const tone = toneRef.current;
+      const first = firstLook(lead, rulesRef.current, tone);
+
+      await guarded(id, async (alive) => {
+        // The lead on screen starts again from its first look. The others keep
+        // their old result until each step replaces it.
+        patch(id, (r) => ({
+          ...(onScreen ? first : r),
+          error: undefined,
+          statuses: STATUS("running", "queued", "queued", "queued"),
+        }));
+        const enrichment = (await callStage("enrich", lead)) as Enrichment;
+        alive();
+        if (onScreen) {
+          const read = messageOnly(enrichment);
+          const details = enrichment.details ?? [];
+          for (const [i, d] of details.entries()) {
+            for (const source of d.source ? [...d.tried, d.source] : d.tried) {
+              setProbe({ id, field: d.field, source });
+              await pause(PROBE_MS);
+              alive();
+            }
+            patch(id, (r) => ({ ...r, enrichment: { ...read, details: details.slice(0, i + 1) } }));
+          }
+          setProbe(null);
         }
+        patch(id, (r) => ({ ...r, enrichment, statuses: STATUS("done", "running", "queued", "queued") }));
+
+        // With a key, Claude scores the message alone too, so the two compare.
+        const [score, before] = (await Promise.all([
+          callStage("score", lead, { enrichment }),
+          live ? callStage("score", lead, { enrichment: messageOnly(enrichment) }) : first.score,
+        ])) as [Score, Score];
+        alive();
+        if (onScreen) {
+          patch(id, (r) => ({ ...r, score, before, statuses: STATUS("done", "done", "running", "queued") }));
+          await pause(450);
+          alive();
+        }
+        // Who follows up is a rule, so it runs here and never waits on a model.
+        const route = routeLead(lead, score, rulesRef.current);
+        if (route.target === "No action") {
+          patch(id, () => ({ enrichment, score, before, route, statuses: STATUS("done", "done", "done", "done") }));
+          return;
+        }
+        patch(id, (r) => ({ ...r, score, before, route, statuses: STATUS("done", "done", "done", "running") }));
+
+        const draft = (await callStage("draft", lead, { enrichment, score, tone })) as Omit<Draft, "tone">;
+        alive();
+        patch(id, (r) => ({
+          ...r,
+          draft: { ...draft, tone },
+          edited: false,
+          statuses: STATUS("done", "done", "done", "done"),
+        }));
       });
-      await Promise.all(workers);
-      cancelRef.current = false;
+    },
+    [callStage, guarded, live, patch]
+  );
+
+  /** Writes the email again in another tone. The score and owner stay put. */
+  const redraft = useCallback(
+    async (id: string, tone: Tone) => {
+      toneRef.current = tone;
+      save("local", KEYS.tone, tone);
+      const lead = leadsRef.current.find((l) => l.id === id);
+      const current = resultsRef.current[id];
+      if (!lead || !current?.enrichment || !current.score) return;
+      const { enrichment, score } = current;
+      await guarded(id, async (alive) => {
+        patch(id, (r) => ({ ...r, error: undefined, statuses: { ...r.statuses, draft: "running" } }));
+        const draft = (await callStage("draft", lead, { enrichment, score, tone })) as Omit<Draft, "tone">;
+        alive();
+        patch(id, (r) => ({
+          ...r,
+          draft: { ...draft, tone },
+          edited: false,
+          statuses: { ...r.statuses, draft: "done" },
+        }));
+      });
+    },
+    [callStage, guarded, patch]
+  );
+
+  const runMany = useCallback(
+    async (ids: string[], onScreenId?: string) => {
+      if (ids.length === 0) return;
+      const run = ++runRef.current;
+      const queue = [...ids];
+      setProgress({ done: 0, total: ids.length });
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, ids.length) }, async () => {
+          while (queue.length > 0 && runRef.current === run) {
+            const id = queue.shift()!;
+            await runLead(id, id === onScreenId);
+            if (runRef.current === run) setProgress((p) => p && { ...p, done: p.done + 1 });
+          }
+        })
+      );
+      if (runRef.current === run) setProgress(null);
     },
     [runLead]
   );
 
-  const runAll = useCallback(
-    () => runMany(leadsRef.current.map((l) => l.id)),
-    [runMany]
+  /** Best lead first. The lead on screen stays put until the end, then the new best one takes over. */
+  const runAll = useCallback(async () => {
+    setPicked(selectedRef.current ?? null);
+    const run = runRef.current + 1;
+    await runMany(rankLeads(leadsRef.current, resultsRef.current).map((r) => r.lead.id));
+    if (runRef.current === run) setPicked(null);
+  }, [runMany]);
+
+  const enrichLead = useCallback(
+    async (id: string) => {
+      setPicked(id);
+      await runLead(id, true);
+    },
+    [runLead]
   );
 
-  const cancelRun = useCallback(() => {
-    cancelRef.current = true;
-  }, []);
-
-  const updateDraft = useCallback(
-    (leadId: string, patchDraft: Partial<Draft>) => {
-      patch(leadId, (r) =>
-        r.draft ? { ...r, draft: { ...r.draft, ...patchDraft }, edited: true } : r
-      );
+  const undoLead = useCallback(
+    (id: string) => {
+      const lead = leadsRef.current.find((l) => l.id === id);
+      if (!lead) return;
+      setPicked(id);
+      patch(id, () => firstLook(lead, rulesRef.current, toneRef.current));
     },
     [patch]
   );
 
-  const importLeads = useCallback((incoming: Lead[]) => {
-    setLeads((prev) => [...incoming, ...prev]);
+  const cancelRun = useCallback(() => {
+    runRef.current += 1;
+    setProgress(null);
   }, []);
 
-  const resetDemo = useCallback(() => {
-    cancelRef.current = true;
-    setLeads(SEED_LEADS);
-    setResults({});
+  const updateDraft = useCallback(
+    (leadId: string, change: Partial<Draft>) => {
+      patch(leadId, (r) => (r.draft ? { ...r, draft: { ...r.draft, ...change }, edited: true } : r));
+    },
+    [patch]
+  );
+
+  /** Adds the leads to the top of the list, opens the first one and processes them all. */
+  const importLeads = useCallback(
+    (incoming: Lead[]) => {
+      leadsRef.current = [...incoming, ...leadsRef.current];
+      setLeads(leadsRef.current);
+      resultsRef.current = {
+        ...resultsRef.current,
+        ...Object.fromEntries(incoming.map((l) => [l.id, firstLook(l, rulesRef.current, toneRef.current)])),
+      };
+      setResults(resultsRef.current);
+      setPicked(incoming[0]?.id ?? null);
+      void runMany(incoming.map((l) => l.id), incoming[0]?.id);
+    },
+    [runMany]
+  );
+
+  const resetAll = useCallback(() => {
+    runRef.current += 1;
+    toneRef.current = "direct";
+    leadsRef.current = SEED_LEADS;
+    setProgress(null);
     setRunningIds([]);
-    try {
-      sessionStorage.removeItem("leadpilot.results");
-      sessionStorage.removeItem("leadpilot.leads");
-    } catch {
-      /* ignore */
-    }
-    // Let in-flight workers observe the cancel before new runs are allowed.
-    setTimeout(() => {
-      cancelRef.current = false;
-    }, 0);
-  }, []);
+    setPicked(null);
+    setProbe(null);
+    setLeads(SEED_LEADS);
+    setRules(DEFAULT_RULES);
+    save("local", KEYS.tone, "direct");
+    setResults(processSamples(DEFAULT_RULES, "direct"));
+  }, [setRules]);
 
+  const running = runningIds.length > 0;
   const value = useMemo<PilotState>(
     () => ({
-      leads,
-      results,
-      rules,
-      tone,
-      running: runningIds.length > 0,
-      runningCount: runningIds.length,
-      runLead,
-      runMany,
-      runAll,
-      cancelRun,
-      setRules,
-      setTone,
-      updateDraft,
-      importLeads,
-      resetDemo,
+      leads, results, rules, live, running, progress, selectedId, select: setPicked, probe,
+      enrichLead, undoLead, runMany, runAll, cancelRun, redraft, setRules, updateDraft, importLeads, resetAll,
     }),
     [
-      leads,
-      results,
-      rules,
-      tone,
-      runningIds,
-      runLead,
-      runMany,
-      runAll,
-      cancelRun,
-      setRules,
-      setTone,
-      updateDraft,
-      importLeads,
-      resetDemo,
+      leads, results, rules, live, running, progress, selectedId, probe,
+      enrichLead, undoLead, runMany, runAll, cancelRun, redraft, setRules, updateDraft, importLeads, resetAll,
     ]
   );
 

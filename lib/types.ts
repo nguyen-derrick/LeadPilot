@@ -21,11 +21,29 @@ export interface Lead {
   source: LeadSource;
   message: string;
   receivedAt?: string;
+  /** Set when an imported row had no company size. `companySize` is then 1. */
+  sizeUnknown?: boolean;
+  /** Details that came with an imported row, such as enriched Clay columns. */
+  extra?: { funding?: string; industry?: string; tools?: string };
 }
 
 export type StageId = "enrich" | "score" | "route" | "draft";
 
 export type StageStatus = "queued" | "running" | "done" | "failed";
+
+export type DetailField = "size" | "industry" | "funding" | "tools" | "seniority" | "email" | "signal";
+
+/** One added detail: what was found, where, and which places came up empty. */
+export interface Detail {
+  field: DetailField;
+  /** Null when no source had it. Never filled with a guess. */
+  value: string | null;
+  source: string | null;
+  /** Sources checked first that did not have it. */
+  tried: string[];
+  /** Who worked it out: the AI step, or a plain lookup. */
+  by: "ai" | "lookup";
+}
 
 export interface Enrichment {
   industry: string;
@@ -40,9 +58,19 @@ export interface Enrichment {
   useCase: string;
   /** Short, concrete signals pulled from the lead's own words. */
   signals: string[];
+  /** Present once the lead has been enriched. Without it, only the message has been read. */
+  details?: Detail[];
 }
 
 export type IntentLevel = "high" | "medium" | "low";
+
+/** One reason behind a score, and which way it moved it. */
+export interface ScoreFactor {
+  label: string;
+  effect: "up" | "down";
+  /** The added detail behind it, when there is one. */
+  field?: DetailField;
+}
 
 export interface Score {
   score: number; // 0-100
@@ -50,6 +78,8 @@ export interface Score {
   rationale: string;
   /** What would most move this score, in a few words. Shown to the rep. */
   missing: string;
+  /** Absent on results saved by older versions. */
+  factors?: ScoreFactor[];
 }
 
 export type RouteTarget = "AE" | "SMB" | "Nurture" | "No action";
@@ -64,18 +94,22 @@ export interface RouteDecision {
   slaHours: number | null;
 }
 
-/**
- * Tone is a first-class control rather than a prompt the user retypes.
- * It changes the system prompt in live mode and the template family in demo
- * mode, so the same lead can be re-drafted without editing anything.
- */
+/** What each route is called on screen. The ids above are what is stored. */
+export const ROUTE_LABELS: Record<RouteTarget, string> = {
+  AE: "Large Accounts",
+  SMB: "Small Accounts",
+  Nurture: "Stay in Touch",
+  "No action": "No Follow-Up",
+};
+
+/** Tone changes the prompt, or the template when no key is set. */
 export type Tone = "direct" | "warm" | "technical" | "executive";
 
 export const TONES: { id: Tone; label: string; hint: string }[] = [
-  { id: "direct", label: "Direct", hint: "Short, plain, one ask. The default." },
-  { id: "warm", label: "Warm", hint: "A touch more human; still no filler." },
-  { id: "technical", label: "Technical", hint: "Speaks to builders: SDKs, schemas, volume." },
-  { id: "executive", label: "Executive", hint: "Outcome-first, three lines, no detail." },
+  { id: "direct", label: "Direct", hint: "Short and plain, with one ask." },
+  { id: "warm", label: "Warm", hint: "A little friendlier, still brief." },
+  { id: "technical", label: "Technical", hint: "For engineers who read the docs." },
+  { id: "executive", label: "Executive", hint: "Three lines, outcome first." },
 ];
 
 export interface EmailMessage {
@@ -110,17 +144,15 @@ export const DEFAULT_RULES: RoutingRules = {
   nurtureScore: 40,
   aeOwner: "Marisol Vega",
   smbOwner: "Dan Okafor",
-  nurtureOwner: "Lifecycle (automated)",
+  nurtureOwner: "Automated emails",
 };
-
-/** Wall-clock milliseconds per stage, so the run is measurable, not vibes. */
-export type StageTimings = Partial<Record<StageId, number>>;
 
 export interface LeadResult {
   statuses: Record<StageId, StageStatus>;
-  timings: StageTimings;
   enrichment?: Enrichment;
   score?: Score;
+  /** The score from the message alone, kept to compare with after enriching. */
+  before?: Score;
   route?: RouteDecision;
   draft?: Draft;
   error?: string;
@@ -132,13 +164,12 @@ export interface LeadResult {
 export const STAGES: { id: StageId; label: string; kind: "llm" | "code" }[] = [
   { id: "enrich", label: "Enrich", kind: "llm" },
   { id: "score", label: "Score", kind: "llm" },
-  { id: "route", label: "Route", kind: "code" },
-  { id: "draft", label: "Draft", kind: "llm" },
+  { id: "route", label: "Assign", kind: "code" },
+  { id: "draft", label: "Write", kind: "llm" },
 ];
 
 export function emptyResult(): LeadResult {
   return {
     statuses: { enrich: "queued", score: "queued", route: "queued", draft: "queued" },
-    timings: {},
   };
 }

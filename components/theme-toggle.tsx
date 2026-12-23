@@ -1,39 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { Moon, Sun } from "@phosphor-icons/react";
 
+/** Both icons are in the page and CSS picks one, so there is no flash on load. */
 export function ThemeToggle() {
-  const [dark, setDark] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    setDark(document.documentElement.classList.contains("dark"));
-  }, []);
-
   const toggle = () => {
-    const next = !document.documentElement.classList.contains("dark");
-    document.documentElement.classList.toggle("dark", next);
+    const dark = document.documentElement.classList.toggle("dark");
     try {
-      localStorage.setItem("theme", next ? "dark" : "light");
+      localStorage.setItem("theme", dark ? "dark" : "light");
     } catch {
-      // private mode: the toggle still works for this visit
+      // Private mode. The button still works for this visit.
     }
-    setDark(next);
   };
 
   return (
-    <button
-      onClick={toggle}
-      aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
-      className="flex h-8 w-8 items-center justify-center rounded-lg border border-edge bg-panel text-ink-dim transition-colors hover:border-edge-strong hover:text-ink active:scale-95"
-    >
-      {dark === null ? (
-        <span className="block h-4 w-4" />
-      ) : dark ? (
-        <Sun size={15} weight="bold" />
-      ) : (
-        <Moon size={15} weight="bold" />
-      )}
+    <button type="button" onClick={toggle} aria-label="Switch Between Light and Dark" className="s-theme">
+      <Moon size={18} className="dark:hidden" />
+      <Sun size={18} className="hidden dark:block" />
     </button>
   );
 }

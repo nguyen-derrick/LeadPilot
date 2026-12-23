@@ -1,21 +1,24 @@
-import { BANNED_PHRASES, WORD_LIMIT } from "./quality";
-import type { Enrichment, Lead, RouteDecision, Score, Tone } from "./types";
+import { BANNED_PHRASES, SUBJECT_WORD_LIMIT, WORD_LIMIT } from "./quality";
+import { FIELDS } from "./details";
+import type { Enrichment, Lead, RouteDecision, Score, StageId, Tone } from "./types";
 
 /**
- * The prompts used in live mode, exported so the Prompts page can render them
- * verbatim. Every stage forces structured JSON against a schema.
+ * The prompts sent to Claude when a key is set. The server and the page both
+ * get them from buildPrompt below, so what a visitor reads is what runs.
  */
 
 export const VENDOR_CONTEXT = `You work inbound for Traceview, a product analytics platform: funnels, retention cohorts, session replay, mobile SDKs, and warehouse export. Customers are product, growth, and data teams at software companies, typically 20+ employees. Not a fit: agencies reselling analytics, students, job seekers, and anything unrelated to product analytics.`;
 
 function leadBlock(lead: Lead): string {
+  const imported = Object.entries(lead.extra ?? {}).map(([key, value]) => `${key}: ${value}`);
   return [
     `Name: ${lead.name}`,
     `Email: ${lead.email}`,
     `Company: ${lead.company}`,
     `Title: ${lead.title}`,
-    `Company size: ${lead.companySize}`,
+    `Company size: ${lead.sizeUnknown ? "unknown" : lead.companySize}`,
     `Source: ${lead.source}`,
+    ...(imported.length ? [`Imported details: ${imported.join("; ")}`] : []),
     `Message: """${lead.message}"""`,
   ].join("\n");
 }
@@ -72,12 +75,17 @@ Rules that override the bands:
 - Competitor employees researching the space score under 15 no matter how fluent the question. Recon is usually the most technically impressive message in the queue; that is the tell, not a qualification.
 - A student or academic request scores under 15 even when the use case is real.
 - Company size is a fit input, not an intent input. A 12-person team with budget approved outranks a 5,000-person team browsing an ebook.
+- Added details, such as funding, tools and buying signals, count toward fit and timing. Treat a missing detail as unknown, never as a negative.
 - Do not reward politeness, length, or correct spelling. A typo-ridden message with a contract end date is a better lead than a polished one without.
 
-The rationale is read by the rep who has to act on it, so be concrete and honest: name the signal that drove the score. "missing" names the single piece of information that would most move this score, in a few words.`;
+The rationale is read by the rep who has to act on it, so be concrete: name the signal that drove the score. "missing" names the single piece of information that would most move this score, in a few words. "factors" lists up to eight reasons, strongest first, each a label of two to six plain words with an effect of "up" or "down".`;
 
 export function scoreUserPrompt(lead: Lead, enrichment: Enrichment): string {
-  return `Score this lead.\n\n${leadBlock(lead)}\n\nEnrichment: industry=${enrichment.industry}; seniority=${enrichment.seniority}; use case=${enrichment.useCase}; signals=${enrichment.signals.join(" | ") || "none"}`;
+  // What the AI step read is on the line above, so only the looked-up details are listed.
+  const added = (enrichment.details ?? [])
+    .filter((d) => d.by === "lookup" && d.field !== "size")
+    .map((d) => `${FIELDS.find((f) => f.id === d.field)!.label.toLowerCase()}=${d.value ?? "not found"}`);
+  return `Score this lead.\n\n${leadBlock(lead)}\n\nEnrichment: industry=${enrichment.industry}; seniority=${enrichment.seniority}; use case=${enrichment.useCase}; signals=${enrichment.signals.join(" | ") || "none"}${added.length ? `\nAdded details: ${added.join("; ")}` : ""}`;
 }
 
 export const SCORE_SCHEMA = {
@@ -87,8 +95,21 @@ export const SCORE_SCHEMA = {
     intent: { type: "string", enum: ["high", "medium", "low"] },
     rationale: { type: "string" },
     missing: { type: "string" },
+    factors: {
+      type: "array",
+      maxItems: 8,
+      items: {
+        type: "object",
+        properties: {
+          label: { type: "string" },
+          effect: { type: "string", enum: ["up", "down"] },
+        },
+        required: ["label", "effect"],
+        additionalProperties: false,
+      },
+    },
   },
-  required: ["score", "intent", "rationale", "missing"],
+  required: ["score", "intent", "rationale", "missing", "factors"],
   additionalProperties: false,
 } as const;
 
@@ -125,18 +146,18 @@ You write the first-touch reply to an inbound lead, plus two follow-ups. You are
 
 Hard rules for the first email:
 - ${WORD_LIMIT} words maximum for the body, greeting and sign-off included.
-- The first sentence must refer to something specific they wrote. Not their company name alone -- the actual thing they said. If their message gave you nothing specific, say honestly that you want to understand their setup, and ask one question.
+- The first sentence must refer to something specific they wrote. Not their company name alone, but the actual thing they said. If their message gave you nothing specific, say that you want to understand their setup, and ask one question.
 - Exactly one ask. One question mark, or none plus a clear next step.
 - If they asked a direct factual question, answer it or commit to a specific answer. Never ignore a question to pitch a meeting.
 - No exclamation marks. No em-dashes. Never use any of these phrases: ${BANNED_LIST}.
 - Sign off as "Alex" on its own line, then "Traceview".
 
-Subject lines: ${7} words maximum, lowercase except proper nouns, no promotional words. It should read like a reply from a person, not a campaign. Good: "your 40M events question". Bad: "Unlock Deeper Insights With Traceview!".
+Subject lines: ${SUBJECT_WORD_LIMIT} words maximum, sentence case, no promotional words. It should read like a reply from a person, not a campaign. Good: "Your 40M events question". Bad: "Unlock Deeper Insights With Traceview!".
 
 ${CTA_LADDER}
 
 Follow-ups: write two, each with its own subject and angle.
-- Follow-up 1 lands 3 days later. It must add something the first email did not say -- a relevant number, a comparable team, a specific answer. Never "just bumping this".
+- Follow-up 1 lands 3 days later. It must add something the first email did not say: a relevant number, a comparable team, a specific answer. Never "just bumping this".
 - Follow-up 2 lands 8 days later. It is a close-the-loop note: short, no pressure, easy to say no to, and it makes clear you will stop.
 - Each follow-up body is 60 words maximum.
 
@@ -157,7 +178,7 @@ export function draftUserPrompt(
     `Enrichment: ${enrichment.useCase}`,
     `Signals they gave us: ${enrichment.signals.join(" | ") || "none"}`,
     `Score: ${score.score}/100 (${score.intent} intent). ${score.rationale}`,
-    `Routing band: ${route.target} — use the matching ask.`,
+    `Routing band: ${route.target}. Use the matching ask.`,
     ``,
     `Tone: ${TONE_GUIDE[tone]}`,
   ].join("\n");
@@ -190,15 +211,46 @@ export const DRAFT_SCHEMA = {
 } as const;
 
 // ---------------------------------------------------------------------------
-// Prompts page content
+// One prompt, ready to send
 // ---------------------------------------------------------------------------
 
+export interface PromptContext {
+  lead: Lead;
+  enrichment?: Enrichment;
+  score?: Score;
+  route?: RouteDecision;
+  tone: Tone;
+}
+
+/** The two parts of one Claude call: the fixed instructions, and this lead. */
+export function buildPrompt(stage: Exclude<StageId, "route">, ctx: PromptContext): { system: string; user: string } {
+  switch (stage) {
+    case "enrich":
+      return { system: ENRICH_SYSTEM, user: enrichUserPrompt(ctx.lead) };
+    case "score":
+      return { system: SCORE_SYSTEM, user: scoreUserPrompt(ctx.lead, ctx.enrichment!) };
+    case "draft":
+      return { system: DRAFT_SYSTEM, user: draftUserPrompt(ctx.lead, ctx.enrichment!, ctx.score!, ctx.route!, ctx.tone) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The thinking behind each prompt
+// ---------------------------------------------------------------------------
+
+export interface Decision {
+  title: string;
+  text: string;
+  /** The exact words in the prompt it points at. A test checks they are there. */
+  quote?: string;
+}
+
 export interface PromptNote {
-  stage: string;
+  stage: StageId;
   title: string;
   kind: "llm" | "code";
   summary: string;
-  decisions: string[];
+  decisions: Decision[];
   system: string;
   schema: unknown;
 }
@@ -208,12 +260,12 @@ export const PROMPT_NOTES: PromptNote[] = [
     stage: "enrich",
     title: "Enrich",
     kind: "llm",
-    summary:
-      "Turns seven raw fields into firmographics the next two stages can rely on.",
+    summary: "AI reads the message for the industry, role and need. Lookups add the rest.",
     decisions: [
-      "A closed seniority enum, so routing code can branch on it without string matching.",
-      "An explicit anti-invention rule. Thin leads are where enrichment hallucinates, and a fabricated industry silently corrupts the score downstream.",
-      "Signals are quoted fragments, not summaries, so the rep can see the evidence rather than trusting the label.",
+      { title: "Told Not to Guess", text: "Guesses would skew the score.", quote: "Infer; do not invent." },
+      { title: "Role Level From a Fixed List", text: "The next steps can rely on it.", quote: "exactly one of c-level, vp, director, manager, ic, student, unknown" },
+      { title: "Evidence in Their Words", text: "Each phrase can be traced.", quote: "quoted or closely paraphrased from their own message" },
+      { title: "Fewer Beats Made Up", text: "Two true signals beat four.", quote: "return fewer rather than inventing one" },
     ],
     system: ENRICH_SYSTEM,
     schema: ENRICH_SCHEMA,
@@ -222,42 +274,40 @@ export const PROMPT_NOTES: PromptNote[] = [
     stage: "score",
     title: "Score",
     kind: "llm",
-    summary: "Produces the 0-100 number that the routing rules consume.",
+    summary: "AI gives each lead a number from 0 to 100, with the reasons behind it.",
     decisions: [
-      "Explicit bands with named evidence. Without them models cluster almost everything at 60-80 and the routing thresholds stop meaning anything.",
-      "Override rules beat the bands. Competitor recon reads as the most qualified message in the queue, so it needs a rule rather than a judgement call.",
-      "A clause that forbids rewarding politeness and spelling. The best lead in the seed set is a typo-ridden message with a contract end date.",
-      "'missing' names the one fact that would move the score, which turns the number into something a rep can act on.",
+      { title: "High Scores Need Evidence", text: "A date or budget, not a hunch.", quote: "A timeline, a budget, a contract end date, or a named incumbent they are replacing." },
+      { title: "Missing Is Not Negative", text: "Gaps never lower a score.", quote: "Treat a missing detail as unknown, never as a negative." },
+      { title: "Good Spelling Earns Nothing", text: "A messy note can still win.", quote: "Do not reward politeness, length, or correct spelling." },
+      { title: "Reasons, Not Just a Score", text: "Each one points up or down.", quote: "lists up to eight reasons, strongest first" },
     ],
     system: SCORE_SYSTEM,
     schema: SCORE_SCHEMA,
   },
   {
     stage: "route",
-    title: "Route",
+    title: "Assign",
     kind: "code",
-    summary:
-      "Deterministic TypeScript. No prompt, by design — see lib/rules.ts.",
+    summary: "Rules pick who follows up and how soon, so there is no prompt.",
     decisions: [
-      "Threshold decisions belong in code the business can read, diff, and audit, not in a model.",
-      "Revenue ops can change who gets what without touching a prompt or redeploying a model.",
-      "The same lead and the same score always produce the same owner, which is what makes the queue trustworthy.",
+      { title: "Same Lead, Same Answer", text: "The same score and company size always go to the same person." },
+      { title: "Easy to Change", text: "A sales team can move the cutoffs without touching AI." },
+      { title: "Easy to Explain", text: "Every handoff comes with the numbers that decided it." },
     ],
     system:
-      "// Stage 3 has no system prompt.\n//\n// score >= qualifiedScore && size >= enterpriseSize -> AE      (1h SLA)\n// score >= qualifiedScore && size <  enterpriseSize -> SMB     (4h SLA)\n// nurtureScore <= score < qualifiedScore            -> Nurture (48h SLA)\n// score < nurtureScore                              -> No action, no draft written",
+      "Score 70 or more, 200 people or more    Large Accounts, within 1 hour\nScore 70 or more, under 200 people       Small Accounts, within 4 hours\nScore 40 to 69                           Stay in Touch, within 48 hours\nScore under 40                           No Follow-Up, no email written",
     schema: null,
   },
   {
     stage: "draft",
-    title: "Draft",
+    title: "Write",
     kind: "llm",
-    summary:
-      "Writes the first touch plus two follow-ups, shaped by the routing band and the selected tone.",
+    summary: "AI writes the first email and two follow-ups, in the tone you pick.",
     decisions: [
-      "The ask is tied to the routing band. Pushing a researcher to a sales call is how inbound gets burned; linking a blog post to someone with budget approved is worse.",
-      "A hard word cap and a 'first sentence must reference their message' rule. Those two do most of the work; the rest is banning the reflexes that make sales email sound like sales email.",
-      "An explicit banned-phrase list shared with the linter, so the prompt and the automated check cannot drift apart.",
-      "Follow-ups must add new information. 'Just bumping this' is the default failure mode and has to be named to be avoided.",
+      { title: "Opens With Their Words", text: "Proof that someone read it.", quote: "The first sentence must refer to something specific they wrote." },
+      { title: "One Clear Ask", text: "One question is easy to answer.", quote: "Exactly one ask." },
+      { title: "The Ask Fits the Score", text: "No meeting request too early.", quote: "do not ask for a meeting" },
+      { title: "A List of Banned Phrases", text: "The email checks use it too.", quote: "Never use any of these phrases:" },
     ],
     system: DRAFT_SYSTEM,
     schema: DRAFT_SCHEMA,

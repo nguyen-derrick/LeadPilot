@@ -1,10 +1,9 @@
 import type { Lead } from "./types";
 
 /**
- * Synthetic inbound leads for Traceview, a fictional product analytics
- * platform. Deliberately messy: typos, vague asks, students, competitors
- * snooping, tire kickers, and a few genuinely hot buyers, because that is
- * what a real inbound queue looks like.
+ * Sample leads for Traceview, a made-up product analytics company. They are
+ * messy on purpose, with typos, students, competitors and a few ready buyers,
+ * because that is what a real inbox looks like.
  */
 export const SEED_LEADS: Lead[] = [
   {
